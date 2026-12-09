@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "seikei"
+version = "0.1.0"
+description = "Seikei — local image-to-3D generation with verified GLB export and provenance records. Nothing leaves your machine."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Shizuku Tanaka" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.11", "networkx>=3.0", "trimesh>=4.0", "pillow>=10.0"]
+keywords = ["3d", "image-to-3d", "glb", "gltf", "local", "offline"]
+
+[project.optional-dependencies]
+download = ["huggingface_hub>=0.23"]
+
+[project.scripts]
+seikei = "seikei.cli:main"
+
+[project.gui-scripts]
+seikei-app = "seikei.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
