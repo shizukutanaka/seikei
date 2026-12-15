@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import glbio, provenance
 from .backends import BackendUnavailable, get_runnable_backend
+from .backends.native import ShapeOptions
 from .meshcheck import ValidationReport, validate_mesh
 from .models import get_backend
 from .profiles import ExportProfile, apply_profile, get_profile
@@ -34,13 +35,28 @@ class PipelineError(RuntimeError):
 
 def run_pipeline(*, image_path: str | Path, backend_id: str,
                  profile_id: str, output_path: str | Path,
-                 seed: int = 0, write_ledger: bool = True) -> GenerationResult:
+                 seed: int = 0, write_ledger: bool = True,
+                 options: ShapeOptions | None = None) -> GenerationResult:
     image_path = Path(image_path)
-    if not image_path.exists():
+    if not image_path.is_file():
         raise PipelineError(f"input image not found: {image_path}")
     info = get_backend(backend_id)
     profile: ExportProfile = get_profile(profile_id)
-    backend = get_runnable_backend(backend_id)
+    parameters = {"seed": seed}
+    sources = [image_path]
+    if backend_id == "seikei":
+        options = options or ShapeOptions()
+        parameters = {"mode": options.mode, "depth": options.depth,
+                      "resolution": options.resolution}
+        if options.side is not None:
+            side = Path(options.side)
+            if not side.is_file():
+                raise PipelineError(f"side image not found: {side}")
+            sources.append(side)
+            parameters["side"] = {"file_name": side.name, "sha256": provenance.sha256_file(side)}
+    if any(Path(output_path).resolve() == source.resolve() for source in sources):
+        raise PipelineError("Choose a different output path from the input images.")
+    backend = get_runnable_backend(backend_id, options)
 
     with tempfile.TemporaryDirectory(prefix="seikei-") as td:
         try:
@@ -66,10 +82,12 @@ def run_pipeline(*, image_path: str | Path, backend_id: str,
                 f"'{profile.id}': {', '.join(report_after.failures)}. "
                 "Nothing was exported. Try another backend or profile.")
 
-        glb = glbio.mesh_to_glb_bytes(mesh)
+        # Include smooth normals on the reconstructed surface even when
+        # the profile scaling or repair step invalidated cached normals.
+        glb = glbio.mesh_to_glb_bytes(mesh, include_normals=True if backend_id == "seikei" else None)
         record = provenance.build_record(
             input_path=image_path, backend=info,
-            parameters={"seed": seed},
+            parameters=parameters,
             validation=report_after.to_dict(), repairs=repairs,
             profile_id=profile.id,
             output_sha256=provenance.sha256_bytes(glb))

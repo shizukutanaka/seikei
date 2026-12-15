@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import struct
+from pathlib import Path
 
 import trimesh
 
@@ -17,8 +18,22 @@ _JSON_CHUNK = 0x4E4F534A  # 'JSON'
 _BIN_CHUNK = 0x004E4942   # 'BIN\0'
 
 
-def mesh_to_glb_bytes(mesh: trimesh.Trimesh) -> bytes:
-    return mesh.export(file_type="glb")
+def mesh_to_glb_bytes(mesh: trimesh.Trimesh, *, include_normals: bool | None = None) -> bytes:
+    return mesh.export(file_type="glb", include_normals=include_normals)
+
+
+def write_preview(model: Path, destination: Path) -> None:
+    """Embed geometry and the viewer together for offline rotation and zoom."""
+    from trimesh.viewer import scene_to_html
+
+    if destination.suffix.lower() != ".html" or model.resolve() == destination.resolve():
+        raise ValueError("Choose a separate .html file for the preview.")
+    mesh = load_mesh(model)
+    scene = trimesh.Scene(mesh)
+    scene.set_camera(angles=(-0.16, 0.48, 0.0))
+    html = scene_to_html(scene)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(html, encoding="utf-8")
 
 
 def load_mesh(data_or_path) -> trimesh.Trimesh:

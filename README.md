@@ -58,12 +58,20 @@ the image alpha channel or U²-Net (Apache-2.0).
 ## Quick start
 
 ```bash
-pip install seikei            # or from a checkout: pip install .
-seikei models                 # list backends and what fits your GPU
-seikei install triposg        # prepare the backend's local environment
-seikei generate --image photo.png --backend triposg --profile unity --out model.glb
+pip install .                 # from this checkout, Python 3.10+
+seikei generate --image photo.png --out model.glb --preview model.html
 seikei verify model.glb       # re-check any GLB and show its provenance
 seikei-app                    # desktop GUI
+```
+
+Use a transparent PNG or a plain backdrop. The built-in `seikei` engine
+rounds horizontal spans of the silhouette. For two views, photograph the
+right side with the front facing left and align the vertical axes. Hidden
+surfaces reuse front colors. Relief maps brightness to height on a flat back.
+
+```bash
+seikei generate --image front.png --side right.png --out solid.glb
+seikei generate --image art.png --mode relief --depth 0.6 --out relief.glb
 ```
 
 Try the whole pipeline without a GPU (procedural test mesh, clearly
@@ -76,7 +84,7 @@ seikei generate --image photo.png --backend mock --profile print --out demo.glb
 ## Status and honesty box
 
 - Version 0.1.0. The validation / repair / profile / provenance pipeline is
-  complete and covered by the test suite (`pytest`, 30 tests).
+  complete and covered by the test suite (`pytest`, 36 tests).
 - The subprocess contract for real backends is implemented and its error
   handling is tested, but **no real backend has been run on a GPU by this
   project yet** — the development machine has no GPU. First real-hardware

@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ..models import get_backend
+from ..models import SELECTABLE, get_backend
 from .base import Backend, BackendUnavailable
 
 RUNNER_TIMEOUT_S = 3600
@@ -42,6 +42,8 @@ class SubprocessBackend(Backend):
         self.info = get_backend(backend_id)
 
     def generate(self, image_path: Path, work_dir: Path, *, seed: int = 0) -> Path:
+        if self.id not in SELECTABLE:
+            raise BackendUnavailable(f"Backend {self.id} is disabled.")
         python = env_python(self.id)
         if not python.exists():
             raise BackendUnavailable(
@@ -77,7 +79,9 @@ def install_backend(backend_id: str, *, _runner=subprocess.run) -> Path:
     the network, it is never triggered implicitly, and weights come from the
     upstream Hugging Face repositories recorded in the registry.
     """
-    info = get_backend(backend_id)
+    get_backend(backend_id)
+    if backend_id not in SELECTABLE or backend_id == "seikei":
+        raise BackendUnavailable(f"Backend {backend_id} does not support installation.")
     env = env_dir_for(backend_id)
     if env_python(backend_id).exists():
         return env

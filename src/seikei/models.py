@@ -29,6 +29,22 @@ class BackendInfo:
 
 
 BACKENDS: dict[str, BackendInfo] = {
+    "seikei": BackendInfo(
+        id="seikei",
+        display_name="Seikei (local CPU, vertex colors)",
+        provider="Seikei",
+        license="MIT",
+        license_ok_commercial=True,
+        license_warning="",
+        kind="textured",
+        input_modes=("image",),
+        vram_gb=0,
+        weights_gb=0,
+        weights_repo="",
+        repo_url="",
+        notes="Deterministic silhouette reconstruction with optional right view "
+              "or brightness relief. No weights or network.",
+    ),
     "triposg": BackendInfo(
         id="triposg",
         display_name="TripoSG 1.5B (shape)",
@@ -133,6 +149,10 @@ BACKENDS: dict[str, BackendInfo] = {
 }
 
 
+# The catalog also describes historical records from disabled backends.
+SELECTABLE = {key: info for key, info in BACKENDS.items() if key != "triposr"}
+
+
 def get_backend(backend_id: str) -> BackendInfo:
     try:
         return BACKENDS[backend_id]
@@ -157,5 +177,5 @@ def recommend(vram_gb: float | None, want_texture: bool) -> list[BackendInfo]:
     def score(info: BackendInfo) -> tuple:
         textured_rank = 0 if (info.kind == "textured") == want_texture else 1
         license_rank = 0 if info.license_ok_commercial else 1
-        return (license_rank, textured_rank, -info.vram_gb)
+        return (info.id != "seikei", license_rank, textured_rank, -info.vram_gb)
     return sorted(fits, key=score)

@@ -1,5 +1,13 @@
 # Seikei 機能地図（FEATURE-MAP）
 
+## 2026-12-15 の変更点
+
+CLI の既定エンジンとデスクトップ版の生成エンジンは CPU で動く `seikei`。透過 PNG または単色背景の写真で `seikei generate --image front.png --out model.glb --preview model.html` を実行する。右側面は `--side right.png`、明暗の浮き彫りは `--mode relief` で指定する。奥行きの倍率は `--depth`（0.1〜2、既定 1）、解像度は `--resolution`（48〜144、既定 96）。TripoSR は選択・実行対象外。
+
+GUI は `seikei-app` →「正面画像を選ぶ」→「3Dを生成してGLBを保存」→「前回の出力を回転表示」。初期サイズは 860×620。出力先の既定は Blender。macOS で `pytest -q` を実行し 36 件合格。
+
+以下は変更前の測定記録。旧版の既定値、画面、テスト件数を含む。
+
 測定日: 2026-12-14。測定したコードは base commit `72e02a904187787990eb0b4acaea4cd4e297aff6`（`Seikei 0.1.0`）と同一の作業ツリー。数値は、この lane の GPU なし Linux 環境で実走した値か、現行コードに書かれた定数だけを記す。実機確認できていないものは「未確認」または「未検証」と明記する。
 
 ## 1. 機能一覧
