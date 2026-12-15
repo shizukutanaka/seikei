@@ -11,6 +11,7 @@ from scipy import ndimage
 
 from ..photo import CAMERAS, align_view, color_gains, photo_mesh, srgb_to_linear
 from .base import Backend, BackendUnavailable
+from .lathe import lathe_views, revolve
 from .surface import triangulate
 
 
@@ -37,14 +38,16 @@ class ShapeOptions:
 
     def views(self, front: Image.Image) -> dict[str, Image.Image]:
         self.validate()
+        if self.mode == "lathe":
+            return lathe_views(front)
         images = {"front": front}
         for name, path in self.extra_paths().items():
             images[name] = align_view(name, cutout(path))
         return images
 
     def validate(self) -> None:
-        if self.mode not in ("rounded", "relief"):
-            raise ValueError("Use rounded or relief mode.")
+        if self.mode not in ("rounded", "lathe", "relief"):
+            raise ValueError("Use rounded, lathe or relief mode.")
         if self.extra_paths() and self.mode != "rounded":
             raise ValueError("Additional views require rounded mode.")
         if self.match_colors and not self.ultra:
@@ -244,6 +247,19 @@ def _vertex_colors(photos: dict[str, np.ndarray], field: np.ndarray,
 
 def build_surface(views: dict[str, Image.Image], options: ShapeOptions) -> trimesh.Trimesh:
     """Keep geometry welded until repairs and profile scaling are complete."""
+    if options.mode == "lathe":
+        mesh = revolve(views["front"], options.resolution, options.depth, options.ultra)
+        if not options.ultra:
+            xyz = (mesh.vertices - mesh.bounds[0]) / mesh.extents
+            colors = np.empty((len(xyz), 3))
+            for name, image in views.items():
+                select = mesh.vertices[:, 2] >= 0 if name == "front" else mesh.vertices[:, 2] < 0
+                points = np.column_stack(((1 - xyz[select, 1]) * (image.height - 1),
+                                          xyz[select, 0] * (image.width - 1)))
+                photo = np.asarray(image)
+                colors[select] = _project_colors(photo, photo[:, :, 3] >= 128, points)
+            mesh.visual.vertex_colors = colors
+        return mesh
     # Orthographic views share a vertical scale. Fit the longest axis to
     # the budget and reserve an exterior layer around the whole solid.
     image = views["front"]

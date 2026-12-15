@@ -17,6 +17,7 @@ from PIL import Image, ImageOps, ImageTk
 
 from . import glbio
 from .backends.native import ShapeOptions
+from .errors import LatheInputError
 from .pipeline import PreparedModel, prepare_model
 from .profiles import PROFILES
 from .studio import render_views, save_views
@@ -78,7 +79,7 @@ class SeikeiApp(tk.Tk):
         self.match_box.pack(anchor="w", pady=6)
         modes = ttk.Frame(self.shape)
         modes.grid(row=0, column=0, columnspan=3, sticky="w")
-        for value, label in [("rounded", "立体"), ("relief", "レリーフ（明るい部分を高く）")]:
+        for value, label in [("rounded", "立体"), ("lathe", "回転体"), ("relief", "レリーフ")]:
             ttk.Radiobutton(modes, text=label, variable=self.mode, value=value,
                             command=self._mode_changed).pack(side="left", padx=(0, 10))
         ttk.Label(self.shape, text="奥行き").grid(row=1, column=0, sticky="w")
@@ -103,6 +104,7 @@ class SeikeiApp(tk.Tk):
 
         self.warning = ttk.Label(form, wraplength=420)
         self.warning.grid(row=3, column=0, columnspan=2, sticky="w", pady=6)
+        self.retry_btn = ttk.Button(form, text="「立体」で回転表示", command=self._retry_rounded)
         self._mode_changed()
         actions = ttk.Frame(self)
         actions.pack(fill="x", padx=20, pady=(0, 12))
@@ -141,6 +143,10 @@ class SeikeiApp(tk.Tk):
             self.side_row.grid()
             self.warning.config(text="正面のみなら断面を丸くします。追加写真は上下を揃えてください。"
                                      "正面が写る方向は、右側面では左、左側面では右、上面では下、底面では上です。")
+        elif self.mode.get() == "lathe":
+            self.side_row.grid_remove()
+            self.warning.config(text="瓶や缶をまっすぐ立てた正面写真を1枚使います。"
+                                     "輪郭を回転させ、背面の色は左右の端から推定します。")
         else:
             self.side_row.grid_remove()
             self.warning.config(text="正面の明暗を凹凸に変え、背面を平らにします。")
@@ -150,9 +156,16 @@ class SeikeiApp(tk.Tk):
         self.view_labels[name].config(text="任意")
         self._invalidate()
 
+    def _retry_rounded(self) -> None:
+        # A failed direct save must never commit a different shape automatically.
+        self.mode.set("rounded")
+        self._mode_changed()
+        self._generate()
+
     def _invalidate(self, *_args) -> None:
         self.revision += 1
         self.draft = None
+        self.retry_btn.grid_remove()
         enabled = self.ultra.get() and self.mode.get() == "rounded" and bool(self.view_paths)
         self.match_box.config(state="normal" if enabled else "disabled")
         self.generate_btn.config(text="生成してGLBを保存…")
@@ -226,6 +239,7 @@ class SeikeiApp(tk.Tk):
         options = ShapeOptions(self.mode.get(), self.depth.get(), self.resolution.get(),
                                ultra=ultra, match_colors=match_colors, **views)
         html = Path(self.preview_dir.name) / f"model-{revision}.html"
+        self.retry_btn.grid_remove()
         self.generate_btn.config(state="disabled")
         self.preview_btn.config(state="disabled")
         self.studio_btn.config(state="disabled")
@@ -270,6 +284,10 @@ class SeikeiApp(tk.Tk):
                     self._say(f"保存しました   {destination}")
                 elif not webbrowser.open(html.as_uri()):
                     self._say(f"ブラウザで開いてください  {html}")
+            except LatheInputError as exc:
+                self._say(f"被写体の上から約{exc.percent}%の位置に隙間があります。"
+                          "回転体では穴や取っ手が埋まるため、「立体」で形を確認してください。")
+                self.retry_btn.grid(row=4, column=0, columnspan=2, sticky="w")
             except Exception as exc:
                 self._say(f"中断   {exc}")
                 messagebox.showerror("Seikei", str(exc))

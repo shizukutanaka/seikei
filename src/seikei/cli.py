@@ -145,9 +145,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="match exposure and white balance across overlapping views (enables Ultra)")
     g.add_argument("--tiktoksys", type=Path, metavar="NEW_DIR",
                    help="enable Ultra and export three vertical PNGs and a character ledger")
-    g.add_argument("--mode", choices=("rounded", "relief"), help="cross-sections or height relief")
+    g.add_argument("--mode", choices=("rounded", "lathe", "relief"),
+                   help="cross-sections, upright rotational symmetry or height relief")
     g.add_argument("--depth", type=float, help="depth multiplier (0.1 to 2, default 1)")
-    g.add_argument("--resolution", type=int, help="longest grid dimension (48 to 144, default 96)")
+    g.add_argument("--resolution", type=int, help="shape detail (48 to 144, default 96)")
     g.add_argument("--seed", type=int, default=0)
     v = sub.add_parser("verify", help="validate a GLB and show its provenance")
     v.add_argument("file")

@@ -16,6 +16,7 @@ from PIL import Image
 from . import glbio, provenance
 from .backends import BackendUnavailable, get_runnable_backend
 from .backends.native import ShapeOptions, build_surface, cutout
+from .errors import PipelineError
 from .meshcheck import ValidationReport, validate_mesh
 from .models import get_backend
 from .photo import color_gains, photo_mesh
@@ -30,10 +31,6 @@ class GenerationResult:
     report_before: ValidationReport
     report_after: ValidationReport
     repairs: list[str]
-
-
-class PipelineError(RuntimeError):
-    """The pipeline stopped before export; the message says why, plainly."""
 
 
 @dataclass(frozen=True)
@@ -95,6 +92,8 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
                       "resolution": options.resolution}
         if options.ultra:
             parameters["quality"] = "ultra"
+        if options.mode == "lathe":
+            parameters["back_fill"] = "edge_colors"
         for name, path in options.extra_paths().items():
             if not path.is_file():
                 raise PipelineError(f"{name} image not found: {path}")
