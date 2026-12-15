@@ -34,10 +34,9 @@ def _margin_colors(pixels: np.ndarray, left: np.ndarray, right: np.ndarray,
     return base + shared[:, None, :]
 
 
-def lathe_views(image: Image.Image) -> dict[str, Image.Image]:
-    """Center each scanline and extend its margins over the unobserved rear."""
-    pixels = np.asarray(image.convert("RGBA"))
-    mask = pixels[:, :, 3] >= 128
+def _scanlines(image: Image.Image) -> tuple[np.ndarray, np.ndarray]:
+    """Locate the single visible span required for each ring."""
+    mask = np.asarray(image.getchannel("A")) >= 128
     left = mask.argmax(axis=1)
     right = image.width - 1 - mask[:, ::-1].argmax(axis=1)
     widths = right - left + 1
@@ -46,23 +45,64 @@ def lathe_views(image: Image.Image) -> dict[str, Image.Image]:
     gaps = ~mask.any(axis=1) | (widths - mask.sum(axis=1) > np.maximum(2, widths * 0.03))
     if gaps.any():
         raise LatheInputError(int(gaps.argmax()), image.height)
+    return left, widths
+
+
+def _strip_widths(widths: np.ndarray) -> np.ndarray:
+    return np.minimum(widths // 8, np.maximum(6, widths // 28))
+
+
+def _blend_edges(line: np.ndarray, colors: np.ndarray, strip: int) -> None:
+    """Limit the color correction to the grazing angles at each side."""
+    if strip:
+        weight = np.clip(2 * np.arange(strip) / strip - 1, 0, 1)[:, None]
+        for side, color in zip((line, line[::-1]), colors):
+            margin = side[:strip, :3]
+            margin[:] = np.rint(color + weight * (margin - color))
+
+
+def _rear_photo(back: Image.Image, widths: np.ndarray, edges: np.ndarray) -> Image.Image:
+    """Fit rear scanlines to the front silhouette at the rear photo's resolution."""
+    try:
+        left, spans = _scanlines(back)
+    except LatheInputError as exc:
+        raise ValueError(f"Gap in the back photo at {exc.percent}%. "
+                         "Check the cutout or remove the back photo.") from exc
+    width = int(spans.max())
+    rear = np.zeros((back.height, width, 4), dtype=np.uint8)
+    rows = np.rint(np.linspace(0, len(widths) - 1, back.height)).astype(int)
+    targets = np.maximum(1, np.rint(widths[rows] * width / widths.max()).astype(int))
+    strips = _strip_widths(targets)
+    for y, span in enumerate(targets):
+        start = (width - span) // 2
+        line = rear[y, start:start + span]
+        source = back.crop((left[y], y, left[y] + spans[y], y + 1))
+        if spans[y] != span:
+            source = source.resize((span, 1), Image.Resampling.LANCZOS)
+        line[:] = np.asarray(source)[0]
+        _blend_edges(line, edges[rows[y]], strips[y])
+    return Image.fromarray(rear)
+
+
+def lathe_views(image: Image.Image, back: Image.Image | None = None) -> dict[str, Image.Image]:
+    """Center each scanline and anchor both sides to the front rim colors."""
+    image = image.convert("RGBA")
+    pixels = np.asarray(image)
+    left, widths = _scanlines(image)
+    right = left + widths - 1
 
     width = int(widths.max())
     front = np.zeros((image.height, width, 4), dtype=np.uint8)
-    strips = np.minimum(widths // 8, np.maximum(6, widths // 28))
+    strips = _strip_widths(widths)
     edges = _margin_colors(pixels, left, right, strips)
     for y, span in enumerate(widths):
         start = (width - span) // 2
         line = front[y, start:start + span]
         line[:] = pixels[y, left[y]:right[y] + 1]
-        # Blend only at the grazing angles where a few background pixels
-        # would cover a disproportionately wide arc of the surface.
-        strip = strips[y]
-        if strip:
-            weight = np.clip(2 * np.arange(strip) / strip - 1, 0, 1)[:, None]
-            for side, color in zip((line, line[::-1]), edges[y]):
-                margin = side[:strip, :3]
-                margin[:] = np.rint(color + weight * (margin - color))
+        _blend_edges(line, edges[y], strips[y])
+
+    if back is not None:
+        return {"front": Image.fromarray(front), "back": _rear_photo(back, widths, edges)}
 
     # Projection spans the whole bottle width. Rescale the rear gradient
     # to each ring so even a narrow neck reaches both measured edge colors.

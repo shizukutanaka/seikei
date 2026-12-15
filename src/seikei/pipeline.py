@@ -93,7 +93,7 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
         if options.ultra:
             parameters["quality"] = "ultra"
         if options.mode == "lathe":
-            parameters["back_fill"] = "edge_colors"
+            parameters["back_fill"] = "photo" if options.back is not None else "edge_colors"
         for name, path in options.extra_paths().items():
             if not path.is_file():
                 raise PipelineError(f"{name} image not found: {path}")

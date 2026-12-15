@@ -39,20 +39,28 @@ class ShapeOptions:
     def views(self, front: Image.Image) -> dict[str, Image.Image]:
         self.validate()
         if self.mode == "lathe":
-            return lathe_views(front)
+            back = None
+            if self.back is not None:
+                back = align_view("back", cutout(self.back, mode="lathe"))
+            return lathe_views(front, back)
         images = {"front": front}
         for name, path in self.extra_paths().items():
             images[name] = align_view(name, cutout(path))
         return images
 
     def front(self, path: Path) -> Image.Image:
-        """A single product photo can use the bottle axis as a segmentation cue."""
-        return cutout(path, mode=None if self.extra_paths() else self.mode)
+        """Lathe photos share the same segmentation cues on both sides."""
+        mode = None if self.mode == "rounded" and self.extra_paths() else self.mode
+        return cutout(path, mode=mode)
 
     def validate(self) -> None:
         if self.mode not in ("rounded", "lathe", "relief"):
             raise ValueError("Use rounded, lathe or relief mode.")
-        if self.extra_paths() and self.mode != "rounded":
+        extra = self.extra_paths()
+        if self.mode == "lathe" and extra.keys() == {"back"}:
+            if not self.ultra:
+                raise ValueError("A back photo in lathe mode requires --ultra. Or use --mode rounded.")
+        elif extra and self.mode != "rounded":
             raise ValueError("Additional views require rounded mode.")
         if self.match_colors and not self.ultra:
             raise ValueError("Color matching requires Ultra photo textures.")

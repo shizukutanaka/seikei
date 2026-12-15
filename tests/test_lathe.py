@@ -6,7 +6,7 @@ from seikei import glbio, provenance
 from seikei.backends.lathe import lathe_views
 from seikei.backends.native import ShapeOptions, reconstruct
 from seikei.cli import main
-from seikei.errors import LatheInputError
+from seikei.errors import LatheInputError, PipelineError
 from seikei.meshcheck import validate_mesh
 from seikei.pipeline import prepare_model
 
@@ -171,6 +171,85 @@ def test_handle_recovery_protects_existing_save_until_new_shape_is_accepted(tmp_
     assert len(provenance.ledger_path().read_text().splitlines()) == 1
 
 
+def test_ultra_lathe_back_keeps_orientation_and_geometry(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEIKEI_HOME", str(tmp_path))
+    front, back = tmp_path / "front.png", tmp_path / "back.png"
+    output = tmp_path / "model.glb"
+    photo = Image.new("RGBA", (168, 328))
+    draw = ImageDraw.Draw(photo)
+    draw.rectangle((4, 4, 163, 323), fill="navy")
+    photo.save(front)
+    draw.rectangle((4, 4, 163, 323), fill="white")
+    draw.line((44, 80, 44, 220), fill="red")
+    draw.rectangle((104, 80, 130, 220), fill="green")
+    photo.save(back)
+
+    args = ["generate", "--image", str(front), "--mode", "lathe", "--ultra",
+            "--out", str(output)]
+    assert main(args) == 0
+    original = glbio.load_mesh(output)
+    assert main(args + ["--back", str(back)]) == 0
+    mesh = glbio.load_mesh(output)
+    np.testing.assert_array_equal(mesh.vertices, original.vertices)
+    np.testing.assert_array_equal(mesh.faces, original.faces)
+    assert validate_mesh(mesh, require_watertight=True).ok
+    atlas = np.asarray(mesh.visual.material.baseColorTexture)
+    previous = np.asarray(original.visual.material.baseColorTexture)
+    np.testing.assert_array_equal(atlas[:, :176], previous[:, :176])
+    # When viewed from behind, the left of the label is at positive world X.
+    rear = atlas[8:328, 184:344, :3]
+    np.testing.assert_array_equal(rear[140, 119], [255, 0, 0])
+    np.testing.assert_array_equal(rear[140, 120], [255, 255, 255])
+    np.testing.assert_array_equal(rear[140, 49], [0, 128, 0])
+    assert (rear[:, [0, -1]] == [0, 0, 128]).all()
+    params = glbio.extract_provenance(output.read_bytes())["parameters"]
+    assert params["back_fill"] == "photo"
+    assert params["back"]["sha256"] == provenance.sha256_file(back)
+
+
+def test_ultra_lathe_fits_offset_neck_to_front_at_rear_resolution(tmp_path):
+    front = Image.new("RGBA", (100, 200))
+    draw = ImageDraw.Draw(front)
+    draw.rectangle((30, 0, 69, 59), fill="navy")
+    draw.rectangle((0, 60, 99, 199), fill="olive")
+    back = Image.new("RGBA", (200, 400))
+    draw = ImageDraw.Draw(back)
+    draw.rectangle((70, 0, 169, 119), fill="orange")
+    draw.rectangle((115, 0, 124, 119), fill="red")
+    draw.rectangle((0, 120, 199, 399), fill="white")
+    path = tmp_path / "back.png"
+    back.save(path)
+    views = ShapeOptions(mode="lathe", ultra=True, back=path).views(front)
+    rear = np.asarray(views["back"])
+    assert rear.shape == (400, 200, 4)
+    np.testing.assert_array_equal(np.flatnonzero(rear[60, :, 3]), np.arange(60, 140))
+    np.testing.assert_array_equal(rear[60, 100, :3], [255, 0, 0])
+    assert (rear[60, [60, 139], :3] == [0, 0, 128]).all()
+    assert (rear[200, [0, 199], :3] == [128, 128, 0]).all()
+
+
+def test_ultra_lathe_invalid_rear_and_input_overwrite_preserve_files(tmp_path):
+    front, back = tmp_path / "front.png", tmp_path / "back.png"
+    image = Image.new("RGBA", (136, 264))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((4, 4, 131, 259), fill="navy")
+    image.save(front)
+    image.save(back)
+    options = ShapeOptions(mode="lathe", ultra=True, back=back)
+    draft = prepare_model(image_path=front, backend_id="seikei", profile_id="blender",
+                          options=options)
+    with pytest.raises(PipelineError, match="input images"):
+        draft.save(back)
+    assert back.read_bytes() == front.read_bytes()
+    draw.rectangle((44, 60, 69, 99), fill=(0, 0, 0, 0))
+    image.save(back)
+    with pytest.raises(PipelineError, match="back"):
+        prepare_model(image_path=front, backend_id="seikei", profile_id="blender",
+                      options=options)
+    with pytest.raises(ValueError, match="rounded"):
+        ShapeOptions(mode="lathe", ultra=True, back=back, side=front).validate()
+
+
 def test_lathe_rejects_disconnected_sections_and_extra_views(tmp_path):
     image = Image.new("RGBA", (80, 128), "blue")
     ImageDraw.Draw(image).line((0, 64, 79, 64), fill=(0, 0, 0, 0))
@@ -180,8 +259,8 @@ def test_lathe_rejects_disconnected_sections_and_extra_views(tmp_path):
         ShapeOptions(mode="lathe", back=tmp_path / "back.png").validate()
 
 
-@pytest.mark.parametrize("ultra", [False, True])
-def test_photo_keeps_white_print_and_cap_reflection(tmp_path, ultra):
+@pytest.mark.parametrize("ultra,paired", [(False, False), (True, False), (True, True)])
+def test_photo_keeps_white_print_and_cap_reflection(tmp_path, ultra, paired):
     photo = Image.new("RGB", (200, 360), "white")
     draw = ImageDraw.Draw(photo)
     draw.rectangle((40, 20, 159, 339), fill="navy")
@@ -192,8 +271,13 @@ def test_photo_keeps_white_print_and_cap_reflection(tmp_path, ultra):
     draw.rectangle((94, 160, 105, 199), fill="red")
     source = tmp_path / "label.png"
     photo.save(source)
+    back = None
+    if paired:
+        back = tmp_path / "rear.png"
+        draw.rectangle((94, 160, 105, 199), fill="blue")
+        photo.save(back)
     model = prepare_model(image_path=source, backend_id="seikei", profile_id="blender",
-                          options=ShapeOptions(mode="lathe", resolution=48, ultra=ultra))
+                          options=ShapeOptions(mode="lathe", resolution=48, ultra=ultra, back=back))
     mesh = glbio.load_mesh(model.data)
     assert validate_mesh(mesh, require_watertight=True).ok
     if ultra:
@@ -201,6 +285,10 @@ def test_photo_keeps_white_print_and_cap_reflection(tmp_path, ultra):
         front = atlas[8:328, 8:128, :3]  # Exclude the texture's 8-pixel gutter.
         np.testing.assert_array_equal(front[160, 60], [255, 0, 0])
         np.testing.assert_array_equal(front[160, 20], [245, 245, 245])
+        if paired:
+            rear = atlas[8:328, 144:264, :3]
+            np.testing.assert_array_equal(rear[160, 60], [0, 0, 255])
+            np.testing.assert_array_equal(rear[160, 20], [245, 245, 245])
     else:
         x, y, z = mesh.vertices.T
         center = (np.abs(x) < 0.01) & (np.abs(y) < 0.03) & (z > 0)

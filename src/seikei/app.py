@@ -34,6 +34,7 @@ class SeikeiApp(tk.Tk):
         self.image_path: Path | None = None
         self.view_paths: dict[str, Path] = {}
         self.view_labels: dict[str, ttk.Label] = {}
+        self.view_rows: dict[str, ttk.Frame] = {}
         self.draft: PreparedModel | None = None
         self.revision = 0
         self.worker = ThreadPoolExecutor(max_workers=1)
@@ -80,8 +81,8 @@ class SeikeiApp(tk.Tk):
         modes = ttk.Frame(self.shape)
         modes.grid(row=0, column=0, columnspan=3, sticky="w")
         for value, label in [("rounded", "立体"), ("lathe", "回転体"), ("relief", "レリーフ")]:
-            ttk.Radiobutton(modes, text=label, variable=self.mode, value=value,
-                            command=self._mode_changed).pack(side="left", padx=(0, 10))
+            ttk.Radiobutton(modes, text=label, variable=self.mode, value=value).pack(
+                side="left", padx=(0, 10))
         ttk.Label(self.shape, text="奥行き").grid(row=1, column=0, sticky="w")
         tk.Scale(self.shape, variable=self.depth, from_=0.1, to=2, resolution=0.05,
                  orient="horizontal").grid(row=1, column=1, columnspan=2, sticky="ew")
@@ -92,19 +93,25 @@ class SeikeiApp(tk.Tk):
                         variable=self.ultra).grid(row=2, column=2, sticky="w")
         self.side_row = ttk.Frame(self.shape)
         self.side_row.grid(row=3, column=0, columnspan=3, sticky="ew")
-        self.side_row.columnconfigure(1, weight=1)
+        self.side_row.columnconfigure(0, weight=1)
         for row, (name, label) in enumerate(VIEW_LABELS.items()):
-            ttk.Button(self.side_row, text=f"{label}を追加…",
+            frame = ttk.Frame(self.side_row)
+            frame.grid(row=row, column=0, sticky="ew")
+            frame.columnconfigure(1, weight=1)
+            self.view_rows[name] = frame
+            ttk.Button(frame, text=f"{label}を追加…",
                        command=lambda key=name: self._choose_image(key)).grid(row=row, column=0)
-            filename = ttk.Label(self.side_row, text="任意", width=18)
+            filename = ttk.Label(frame, text="任意", width=18)
             filename.grid(row=row, column=1, sticky="ew", padx=6)
             self.view_labels[name] = filename
-            ttk.Button(self.side_row, text="外す", width=6,
+            ttk.Button(frame, text="外す", width=6,
                        command=lambda key=name: self._clear_view(key)).grid(row=row, column=2)
 
         self.warning = ttk.Label(form, wraplength=420)
         self.warning.grid(row=3, column=0, columnspan=2, sticky="w", pady=6)
         self.retry_btn = ttk.Button(form, text="「立体」で回転表示", command=self._retry_rounded)
+        self.mode.trace_add("write", self._mode_changed)
+        self.ultra.trace_add("write", self._mode_changed)
         self._mode_changed()
         actions = ttk.Frame(self)
         actions.pack(fill="x", padx=20, pady=(0, 12))
@@ -138,17 +145,33 @@ class SeikeiApp(tk.Tk):
     def _profile_id(self) -> str:
         return self.profile_var.get().split(" — ")[0]
 
-    def _mode_changed(self) -> None:
+    def _available_views(self) -> tuple[str, ...]:
         if self.mode.get() == "rounded":
+            return tuple(VIEW_LABELS)
+        if self.mode.get() == "lathe" and self.ultra.get():
+            return ("back",)
+        return ()
+
+    def _mode_changed(self, *_args) -> None:
+        mode = self.mode.get()
+        available = self._available_views()
+        if available:
             self.side_row.grid()
-            self.warning.config(text="正面のみなら断面を丸くします。追加写真は上下を揃えてください。"
-                                     "正面が写る方向は、右側面では左、左側面では右、上面では下、底面では上です。")
-        elif self.mode.get() == "lathe":
-            self.side_row.grid_remove()
-            self.warning.config(text="瓶や缶をまっすぐ立てた正面写真を1枚使います。"
-                                     "輪郭を回転させ、背面の色は左右の端から推定します。")
+            for name, row in self.view_rows.items():
+                if name in available:
+                    row.grid()
+                else:
+                    row.grid_remove()
         else:
             self.side_row.grid_remove()
+        if mode == "rounded":
+            self.warning.config(text="正面のみなら断面を丸くします。追加写真は上下を揃えてください。"
+                                     "正面が写る方向は、右側面では左、左側面では右、上面では下、底面では上です。")
+        elif mode == "lathe":
+            self.warning.config(text="瓶や缶の正面の輪郭を回転させます。Ultraでは背面写真も追加できます。"
+                                     "背面は上下を揃え、左右反転せずに撮影してください。"
+                                     "正面のみの場合は両端の色から背面を推定します。")
+        else:
             self.warning.config(text="正面の明暗を凹凸に変え、背面を平らにします。")
 
     def _clear_view(self, name: str) -> None:
@@ -159,7 +182,6 @@ class SeikeiApp(tk.Tk):
     def _retry_rounded(self) -> None:
         # A failed direct save must never commit a different shape automatically.
         self.mode.set("rounded")
-        self._mode_changed()
         self._generate()
 
     def _invalidate(self, *_args) -> None:
@@ -233,9 +255,9 @@ class SeikeiApp(tk.Tk):
         revision = self.revision
         draft = self.draft
         profile_id = self._profile_id()
-        views = self.view_paths if self.mode.get() == "rounded" else {}
+        views = {name: self.view_paths[name] for name in self._available_views() if name in self.view_paths}
         ultra = self.ultra.get()
-        match_colors = ultra and bool(views) and self.match_colors.get()
+        match_colors = self.mode.get() == "rounded" and ultra and bool(views) and self.match_colors.get()
         options = ShapeOptions(self.mode.get(), self.depth.get(), self.resolution.get(),
                                ultra=ultra, match_colors=match_colors, **views)
         html = Path(self.preview_dir.name) / f"model-{revision}.html"

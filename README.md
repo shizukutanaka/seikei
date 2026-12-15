@@ -76,13 +76,19 @@ intersects the aligned silhouettes, so a circular lid can give a tin its
 round cross-section even when the front and side look rectangular.
 Relief uses the front image alone and maps brightness to height on a flat back.
 
-For a bottle or tin, choose **回転体** (`--mode lathe`) and supply one
+For a bottle or tin, choose **回転体** (`--mode lathe`) and supply a
 straight-on photo of the upright object. Seikei revolves its outline,
 closes the top and bottom, and estimates the unseen rear color from the
 edges of each row. It assumes a solid object with circular sections at
 `--depth 1`. Ultra preserves label detail and uses fewer rings on straight
 sections. If a handle or opening splits the outline, choose **「立体」で回転表示**
 to retry in rounded mode and inspect the result before saving.
+
+For a separate rear label, enable **Ultra** and choose **背面を追加…**
+(`--back`). Take the rear photo upright from directly behind with the
+same lighting and camera height. Leave the photo in its original orientation.
+Seikei fits each rear row to the front outline and blends the edges into
+the front colors. The front photo determines the shape.
 
 In **立体** mode, start with the front and add any of these views. Photograph
 each face straight on, with consistent lighting and minimal perspective.
@@ -99,6 +105,7 @@ Keep the vertical views upright. Seikei crops each view around the subject.
 ```bash
 seikei generate --image front.png --side right.png --out solid.glb
 seikei generate --image bottle.png --mode lathe --ultra --out bottle.glb --preview bottle.html
+seikei generate --image bottle.png --mode lathe --ultra --back rear.png --out labeled.glb
 seikei generate --image front.png --side right.png --back back.png --left left.png \
   --top top.png --bottom bottom.png --ultra --out tin.glb --preview tin.html
 seikei generate --image art.png --mode relief --depth 0.6 --out relief.glb
@@ -150,7 +157,7 @@ seikei generate --image photo.png --backend mock --profile print --out demo.glb
 ## Status and honesty box
 
 - Version 0.1.0. The validation / repair / profile / provenance pipeline is
-  complete and covered by the test suite (`pytest`, 76 tests).
+  complete and covered by the test suite (`pytest`, 80 tests).
 - The subprocess contract for real backends is implemented and its error
   handling is tested, but **no real backend has been run on a GPU by this
   project yet** — the development machine has no GPU. First real-hardware

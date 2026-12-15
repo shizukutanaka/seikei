@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--out", required=True, type=Path)
     g.add_argument("--preview", type=Path, help="also save a standalone interactive HTML view")
     g.add_argument("--side", type=Path, help="right view, aligned vertically with the front")
-    g.add_argument("--back", type=Path, help="upright rear view")
+    g.add_argument("--back", type=Path, help="upright rear view (lathe requires --ultra)")
     g.add_argument("--left", type=Path, help="left view, front facing right")
     g.add_argument("--top", type=Path, help="top view, front at the bottom of the photo")
     g.add_argument("--bottom", type=Path, help="underside, front at the top of the photo")
