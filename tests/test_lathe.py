@@ -3,11 +3,81 @@ import pytest
 from PIL import Image, ImageDraw
 
 from seikei import glbio, provenance
+from seikei.backends.lathe import lathe_views
 from seikei.backends.native import ShapeOptions, reconstruct
 from seikei.cli import main
 from seikei.errors import LatheInputError
 from seikei.meshcheck import validate_mesh
 from seikei.pipeline import prepare_model
+
+
+def test_only_bands_visible_on_both_edges_wrap_around_the_rear():
+    image = Image.new("RGBA", (400, 800), "#eee2bf")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 220, 50, 225), fill="#8b1010")
+    draw.rectangle((345, 480, 399, 485), fill="#003377")
+    draw.line((0, 320, 399, 320), fill="#183052")
+    views = lathe_views(image)
+    rear = np.asarray(views["back"])
+    for y in (223, 483):
+        assert (rear[y, :, :3] == [238, 226, 191]).all()
+    assert (rear[320, :, :3] == [24, 48, 82]).all()
+    front = np.asarray(views["front"])
+    np.testing.assert_array_equal(front[:, 30:370], np.asarray(image)[:, 30:370])
+
+
+def test_hidden_rgb_in_a_small_alpha_gap_cannot_tint_the_rear():
+    image = Image.new("RGBA", (80, 160), "navy")
+    ImageDraw.Draw(image).rectangle((4, 0, 5, 159), fill=(255, 0, 0, 0))
+    views = lathe_views(image)
+    assert (np.asarray(views["back"])[:, :, :3] == [0, 0, 128]).all()
+    np.testing.assert_array_equal(np.asarray(views["front"])[:, :, 3], np.asarray(image)[:, :, 3])
+
+
+def test_rear_gradient_spans_the_neck_and_body_independently():
+    image = Image.new("RGBA", (400, 800))
+    draw = ImageDraw.Draw(image)
+    left, right = (30, 40, 85), (155, 90, 20)
+    for top, bottom, radius in [(0, 259, 60), (260, 799, 200)]:
+        draw.rectangle((200 - radius, top, 199, bottom), fill=left)
+        draw.rectangle((200, top, 199 + radius, bottom), fill=right)
+    views = lathe_views(image)
+    rear = np.asarray(views["back"])
+    for row, fraction in [(80, 0.3), (500, 1.0)]:
+        for side, expected in [(-1, left), (1, right)]:
+            x = round((1 + side * fraction) * (rear.shape[1] - 1) / 2)
+            np.testing.assert_allclose(rear[row, x, :3], expected, atol=1)
+    np.testing.assert_array_equal(np.asarray(views["front"]), np.asarray(image))
+
+
+@pytest.mark.parametrize("ultra", [False, True])
+def test_pale_fringe_does_not_wrap_around_the_side_of_a_bottle(tmp_path, ultra):
+    photo = Image.new("RGB", (420, 820), "white")
+    draw = ImageDraw.Draw(photo)
+    for top, bottom, radius in [(10, 269, 60), (270, 809, 200)]:
+        draw.rectangle((210 - radius, top, 209 + radius, bottom), fill="#e4e4e4")
+        draw.rectangle((213 - radius, top, 206 + radius, bottom), fill="#203050")
+    # A single-pixel gold line on the front must survive the edge treatment.
+    draw.line((260, 320, 260, 730), fill="gold")
+    source = tmp_path / "bottle.png"
+    photo.save(source)
+    model = prepare_model(image_path=source, backend_id="seikei", profile_id="blender",
+                          options=ShapeOptions(mode="lathe", ultra=ultra))
+    mesh = glbio.load_mesh(model.data)
+    np.testing.assert_allclose(mesh.extents, [0.5, 1, 0.5])
+    if ultra:
+        atlas = np.asarray(mesh.visual.material.baseColorTexture)
+        front = atlas[8:808, 8:408, :3]
+        np.testing.assert_array_equal(front[500, 250], [255, 215, 0])
+        np.testing.assert_array_equal(front[500, 251], [32, 48, 80])
+        assert atlas[:, 416:, :3].max() <= 80
+        for row, start in [(80, 140), (500, 0)]:
+            assert front[row, start:start + 3].max() <= 80
+            assert front[row, 397 - start:400 - start].max() <= 80
+    else:
+        x, _, z = mesh.vertices.T
+        sides = (np.abs(z) < 0.001) & (np.abs(x) > 0.05)
+        assert sides.any() and mesh.visual.vertex_colors[sides, :3].max() <= 80
 
 
 @pytest.mark.parametrize("depth", [0.5, 1.0])

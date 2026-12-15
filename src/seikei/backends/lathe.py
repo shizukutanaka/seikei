@@ -6,8 +6,32 @@ import heapq
 import numpy as np
 import trimesh
 from PIL import Image
+from scipy import ndimage
 
 from ..errors import LatheInputError
+
+
+def _margin_colors(pixels: np.ndarray, left: np.ndarray, right: np.ndarray,
+                   strips: np.ndarray) -> np.ndarray:
+    """Skip the background fringe and suppress one-sided print on the rear."""
+    rows = np.arange(len(left))[:, None, None]
+    # Sample just inside each rim, in the outer 3.5% of a typical row.
+    inset = np.minimum(strips // 2, np.maximum(3, strips // 4))
+    offsets = np.rint(np.linspace(inset, strips, 11, axis=1)).astype(int)
+    endpoints = np.stack((left, right), axis=1)[:, :, None]
+    columns = endpoints + np.stack((offsets, -offsets), axis=1)
+    # A few transparent samples can remain inside an accepted silhouette.
+    # Fall back to the visible endpoint on the same side of the ring.
+    columns = np.where(pixels[rows, columns, 3] >= 128, columns, endpoints)
+    colors = np.median(pixels[rows, columns, :3], axis=2)
+
+    # A letter touching one edge can otherwise become a stripe all the way
+    # around the bottle. Restore narrow bands where both edges change alike.
+    radius = max(1, len(left) // 50)
+    base = ndimage.median_filter(colors, size=(2 * radius + 1, 1, 1), mode="nearest")
+    a, b = (colors - base).transpose(1, 0, 2)
+    shared = np.where(a * b > 0, np.sign(a) * np.minimum(abs(a), abs(b)), 0)
+    return base + shared[:, None, :]
 
 
 def lathe_views(image: Image.Image) -> dict[str, Image.Image]:
@@ -25,17 +49,29 @@ def lathe_views(image: Image.Image) -> dict[str, Image.Image]:
 
     width = int(widths.max())
     front = np.zeros((image.height, width, 4), dtype=np.uint8)
-    # Use narrow strips to avoid copying front lettering to the back.
-    # A small rear texture is enough for the smooth horizontal gradient.
-    rear = np.empty((image.height, 64, 4), dtype=np.uint8)
-    rear[:, :, 3] = 255
+    strips = np.minimum(widths // 8, np.maximum(6, widths // 28))
+    edges = _margin_colors(pixels, left, right, strips)
     for y, span in enumerate(widths):
-        line = pixels[y, left[y]:right[y] + 1]
         start = (width - span) // 2
-        front[y, start:start + span] = line
-        strip = max(1, span // 20)
-        edges = np.median([line[:strip, :3], line[-strip:, :3]], axis=1)
-        rear[y, :, :3] = np.linspace(edges[0], edges[1], rear.shape[1])
+        line = front[y, start:start + span]
+        line[:] = pixels[y, left[y]:right[y] + 1]
+        # Blend only at the grazing angles where a few background pixels
+        # would cover a disproportionately wide arc of the surface.
+        strip = strips[y]
+        if strip:
+            weight = np.clip(2 * np.arange(strip) / strip - 1, 0, 1)[:, None]
+            for side, color in zip((line, line[::-1]), edges[y]):
+                margin = side[:strip, :3]
+                margin[:] = np.rint(color + weight * (margin - color))
+
+    # Projection spans the whole bottle width. Rescale the rear gradient
+    # to each ring so even a narrow neck reaches both measured edge colors.
+    rear = np.empty((image.height, 64, 4), dtype=np.uint8)
+    x = np.linspace(-0.5, 0.5, rear.shape[1]) * width
+    t = np.clip(0.5 + x / widths[:, None], 0, 1)
+    blend = (t * t * (3 - 2 * t))[:, :, None]
+    rear[:, :, :3] = np.rint(edges[:, :1] + blend * (edges[:, 1:] - edges[:, :1]))
+    rear[:, :, 3] = 255
     return {"front": Image.fromarray(front), "back": Image.fromarray(rear)}
 
 
