@@ -11,11 +11,14 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from PIL import Image
+
 from . import glbio, provenance
 from .backends import BackendUnavailable, get_runnable_backend
-from .backends.native import ShapeOptions
+from .backends.native import ShapeOptions, build_surface, cutout
 from .meshcheck import ValidationReport, validate_mesh
 from .models import get_backend
+from .photo import photo_mesh
 from .profiles import ExportProfile, apply_profile, get_profile
 from .repair import repair_mesh
 
@@ -90,6 +93,8 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
         options = options or ShapeOptions()
         parameters = {"mode": options.mode, "depth": options.depth,
                       "resolution": options.resolution}
+        if options.ultra:
+            parameters["quality"] = "ultra"
         if options.side is not None:
             side = Path(options.side)
             if not side.is_file():
@@ -101,14 +106,23 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
 
     with tempfile.TemporaryDirectory(prefix="seikei-") as td:
         try:
-            raw_path = backend.generate(image_path, Path(td), seed=seed)
-        except BackendUnavailable as exc:
+            if options and options.ultra:
+                options.validate()
+                front = cutout(image_path)
+                right = cutout(options.side) if options.side else None
+                mesh = build_surface(front, right, options)
+            else:
+                raw_path = backend.generate(image_path, Path(td), seed=seed)
+                mesh = glbio.load_mesh(raw_path)
+        except (BackendUnavailable, ValueError, OSError, Image.DecompressionBombError) as exc:
             raise PipelineError(str(exc)) from None
-        mesh = glbio.load_mesh(raw_path)
 
         report_before = validate_mesh(mesh)
         mesh, repairs = repair_mesh(mesh)
         mesh = apply_profile(mesh, profile)
+        if options and options.ultra:
+            # UV splits can resemble small holes to geometric repair tools.
+            mesh = photo_mesh(mesh, front, right)
         report_after = validate_mesh(mesh, require_watertight=profile.require_watertight)
 
         budget_ok = report_after.face_count <= profile.max_faces

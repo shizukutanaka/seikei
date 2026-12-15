@@ -10,8 +10,9 @@ from . import __version__, environment, glbio
 from .backends.native import ShapeOptions
 from .meshcheck import validate_mesh
 from .models import SELECTABLE, recommend
-from .pipeline import PipelineError, run_pipeline
+from .pipeline import PipelineError, prepare_model
 from .profiles import PROFILES
+from .studio import render_views, save_views
 
 
 def _cmd_models(_args) -> int:
@@ -35,19 +36,28 @@ def _cmd_models(_args) -> int:
 def _cmd_generate(args) -> int:
     try:
         options = None
-        if args.backend == "seikei" or any(
+        ultra = args.ultra or args.tiktoksys is not None
+        if args.backend == "seikei" or ultra or any(
             value is not None for value in (args.side, args.mode, args.depth, args.resolution)
         ):
-            options = ShapeOptions(mode=args.mode or "rounded", side=args.side,
+            options = ShapeOptions(mode=args.mode or "rounded", side=args.side, ultra=ultra,
                                    depth=args.depth if args.depth is not None else 1.0,
                                    resolution=args.resolution if args.resolution is not None else 96)
         if args.preview and (args.preview.suffix.lower() != ".html" or args.preview.resolve() in {
             path.resolve() for path in (args.image, args.side, args.out) if path
         }):
             raise ValueError("Use a separate HTML path for the preview.")
-        result = run_pipeline(image_path=args.image, backend_id=args.backend,
-                              profile_id=args.profile, output_path=args.out,
-                              seed=args.seed, options=options)
+        if args.tiktoksys:
+            folder = args.tiktoksys.resolve()
+            if folder.exists() or any(
+                path.resolve().is_relative_to(folder) or folder.is_relative_to(path.resolve())
+                for path in (args.out, args.preview) if path
+            ):
+                raise ValueError("Use a new, separate folder for TiktokSys assets.")
+        model = prepare_model(image_path=args.image, backend_id=args.backend,
+                              profile_id=args.profile, seed=args.seed, options=options)
+        views = render_views(model.data) if args.tiktoksys else None
+        result = model.save(args.out)
     except (PipelineError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -59,6 +69,13 @@ def _cmd_generate(args) -> int:
         print(f"  repair: {action}")
     print("Provenance embedded in the GLB (asset.extras.seikei) and appended "
           "to the local ledger.")
+    if views:
+        try:
+            save_views(views, args.tiktoksys)
+        except (OSError, ValueError) as exc:
+            print(f"GLB saved, TiktokSys export failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"TiktokSys backgrounds: {args.tiktoksys} (ledger: {args.tiktoksys / 'characters.json'})")
     if args.preview:
         try:
             glbio.write_preview(result.output_path, args.preview)
@@ -112,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--out", required=True, type=Path)
     g.add_argument("--preview", type=Path, help="also save a standalone interactive HTML view")
     g.add_argument("--side", type=Path, help="right view, aligned vertically with the front")
+    g.add_argument("--ultra", action="store_true", help="embed high-resolution photo textures")
+    g.add_argument("--tiktoksys", type=Path, metavar="NEW_DIR",
+                   help="enable Ultra and export three vertical PNGs and a character ledger")
     g.add_argument("--mode", choices=("rounded", "relief"), help="cross-sections or height relief")
     g.add_argument("--depth", type=float, help="depth multiplier (0.1 to 2, default 1)")
     g.add_argument("--resolution", type=int, help="longest grid dimension (48 to 144, default 96)")

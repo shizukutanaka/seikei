@@ -74,10 +74,15 @@ def validate_mesh(mesh: trimesh.Trimesh, *, require_watertight: bool = False) ->
     """
     report = ValidationReport(vertex_count=int(len(mesh.vertices)),
                               face_count=int(len(mesh.faces)))
+    # glTF indexes position and UV together. Test the topology of the
+    # surface across texture seams, joining only bit-identical positions.
+    if mesh.visual.kind == "texture":
+        vertices, indices = np.unique(mesh.vertices, axis=0, return_inverse=True)
+        mesh = trimesh.Trimesh(vertices, indices.reshape(-1)[mesh.faces], process=False)
     add = report.checks.append
 
-    add(CheckResult("nonempty", len(mesh.vertices) > 0 and len(mesh.faces) > 0,
-                    f"{len(mesh.vertices)} vertices, {len(mesh.faces)} faces"))
+    add(CheckResult("nonempty", report.vertex_count > 0 and report.face_count > 0,
+                    f"{report.vertex_count} vertices, {report.face_count} faces"))
 
     finite = bool(np.isfinite(mesh.vertices).all()) if len(mesh.vertices) else False
     add(CheckResult("finite_vertices", finite,

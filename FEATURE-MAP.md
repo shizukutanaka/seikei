@@ -4,7 +4,9 @@
 
 CLI の既定エンジンとデスクトップ版の生成エンジンは CPU で動く `seikei`。透過 PNG または単色背景の写真で `seikei generate --image front.png --out model.glb --preview model.html` を実行する。右側面は `--side right.png`、明暗の浮き彫りは `--mode relief` で指定する。奥行きの倍率は `--depth`（0.1〜2、既定 1）、解像度は `--resolution`（48〜144、既定 96）。TripoSR は選択・実行対象外。
 
-GUI は `seikei-app` →「正面画像を選ぶ」→「3Dを回転表示」→「このモデルをGLBで保存」。入力画像や設定を変えると試作結果を破棄する。「生成してGLBを保存」で直接書き出すこともできる。台帳への記録は保存時のみ。初期サイズは 860×620。出力先の既定は Blender。macOS で `pytest -q` を実行し 38 件合格。
+GUI は `seikei-app` →「正面画像を選ぶ」→「3Dを回転表示」→「このモデルをGLBで保存」。入力画像や設定を変えると試作結果を破棄する。「生成してGLBを保存」で直接書き出すこともできる。台帳への記録はGLB保存時のみ。初期サイズは 860×620。出力先の既定は Blender。macOS で `pytest -q` を実行し 40 件合格。
+
+「Ultra」（`--ultra`）で元写真をGLBにテクスチャとして埋め込む。「TiktokSys用に書き出す」（`--tiktoksys 新規フォルダ`）はUltraを有効にし、縦長画像3枚とキャラクター台帳を生成する。
 
 以下は変更前の測定記録。旧版の既定値、画面、テスト件数を含む。
 

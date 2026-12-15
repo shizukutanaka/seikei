@@ -19,6 +19,7 @@ from . import glbio
 from .backends.native import ShapeOptions
 from .pipeline import PreparedModel, prepare_model
 from .profiles import PROFILES
+from .studio import render_views, save_views
 
 
 class SeikeiApp(tk.Tk):
@@ -67,6 +68,7 @@ class SeikeiApp(tk.Tk):
         self.mode = tk.StringVar(value="rounded")
         self.depth = tk.DoubleVar(value=1)
         self.resolution = tk.IntVar(value=96)
+        self.ultra = tk.BooleanVar(value=False)
         modes = ttk.Frame(self.shape)
         modes.grid(row=0, column=0, columnspan=3, sticky="w")
         for value, label in [("rounded", "立体"), ("relief", "レリーフ（明るい部分を高く）")]:
@@ -78,6 +80,8 @@ class SeikeiApp(tk.Tk):
         ttk.Label(self.shape, text="解像度").grid(row=2, column=0, sticky="w")
         ttk.Combobox(self.shape, textvariable=self.resolution, values=(48, 72, 96, 120, 144),
                      state="readonly", width=8).grid(row=2, column=1, sticky="w", pady=8)
+        ttk.Checkbutton(self.shape, text="Ultra（写真の質感を保持）",
+                        variable=self.ultra).grid(row=2, column=2, sticky="w")
         self.side_row = ttk.Frame(self.shape)
         self.side_row.grid(row=3, column=0, columnspan=3, sticky="ew")
         ttk.Button(self.side_row, text="右側面を追加…",
@@ -95,11 +99,14 @@ class SeikeiApp(tk.Tk):
         self.preview_btn.pack(side="left")
         self.generate_btn = ttk.Button(actions, text="生成してGLBを保存…", command=self._save)
         self.generate_btn.pack(side="left", padx=12)
+        self.studio_btn = ttk.Button(actions, text="TiktokSys用に書き出す…",
+                                     command=self._save_views)
+        self.studio_btn.pack(side="left", padx=(0, 12))
         self.progress = ttk.Progressbar(actions, mode="indeterminate")
         self.progress.pack(side="right", fill="x", expand=True)
         self.log = tk.Text(self, height=6, wrap="word", padx=12, pady=10, state="disabled")
         self.log.pack(fill="both", expand=True, padx=20, pady=(0, 20))
-        for setting in (self.mode, self.depth, self.resolution, self.profile_var):
+        for setting in (self.mode, self.depth, self.resolution, self.profile_var, self.ultra):
             setting.trace_add("write", self._invalidate)
         self._say("「3Dを回転表示」で保存前に形を確認できます。奥行きや解像度を変えて試してください。")
 
@@ -172,7 +179,24 @@ class SeikeiApp(tk.Tk):
         if out:
             self._generate(Path(out))
 
-    def _generate(self, destination: Path | None = None) -> None:
+    def _save_views(self) -> None:
+        if not self.image_path:
+            messagebox.showwarning("Seikei", "正面画像を選んでください。")
+            return
+        parent = filedialog.askdirectory(title="TiktokSys用の素材フォルダを作る場所")
+        if not parent:
+            return
+        name = self.image_path.stem + "-tiktoksys"
+        folder = Path(parent) / name
+        suffix = 2
+        while folder.exists():
+            folder = Path(parent) / f"{name}-{suffix}"
+            suffix += 1
+        if not self.ultra.get():
+            self.ultra.set(True)
+        self._generate(studio_dir=folder)
+
+    def _generate(self, destination: Path | None = None, *, studio_dir: Path | None = None) -> None:
         image = self.image_path
         if not image:
             messagebox.showwarning("Seikei", "正面画像を選んでください。")
@@ -181,20 +205,24 @@ class SeikeiApp(tk.Tk):
         draft = self.draft
         profile_id = self._profile_id()
         options = ShapeOptions(self.mode.get(), self.depth.get(), self.resolution.get(),
-                               self.side_path if self.mode.get() == "rounded" else None)
+                               self.side_path if self.mode.get() == "rounded" else None,
+                               ultra=self.ultra.get())
         html = Path(self.preview_dir.name) / f"model-{revision}.html"
         self.generate_btn.config(state="disabled")
         self.preview_btn.config(state="disabled")
+        self.studio_btn.config(state="disabled")
         self.progress.start()
         if draft is None:
             self._say(f"生成中   {image.name}   /   {profile_id}   /   奥行き {options.depth:g}")
 
-        def work() -> PreparedModel:
+        def work() -> tuple[PreparedModel, dict[str, bytes] | None]:
             model = draft or prepare_model(image_path=image, options=options,
                                            backend_id="seikei", profile_id=profile_id)
+            if studio_dir is not None:
+                return model, render_views(model.data)
             if destination is None:
                 glbio.write_preview(model.data, html)
-            return model
+            return model, None
 
         future = self.worker.submit(work)
 
@@ -205,17 +233,21 @@ class SeikeiApp(tk.Tk):
             self.progress.stop()
             self.generate_btn.config(state="normal")
             self.preview_btn.config(state="normal")
+            self.studio_btn.config(state="normal")
             # Only Tk's main thread can accept a completed draft and
             # commit it to disk. Never publish a superseded request.
             if revision != self.revision:
                 self._say("設定が変わりました。現在の設定でもう一度生成してください。")
                 return
             try:
-                self.draft = future.result()
+                self.draft, views = future.result()
                 self.generate_btn.config(text="このモデルをGLBで保存…")
                 if draft is None:
                     self._report(self.draft)
-                if destination is not None:
+                if studio_dir is not None and views is not None:
+                    save_views(views, studio_dir)
+                    self._say(f"TiktokSys用の縦長画像3枚とキャラクター台帳を保存しました   {studio_dir}")
+                elif destination is not None:
                     self.draft.save(destination)
                     self._say(f"保存しました   {destination}")
                 elif not webbrowser.open(html.as_uri()):

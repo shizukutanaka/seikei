@@ -79,6 +79,29 @@ seikei generate --image front.png --side right.png --out solid.glb
 seikei generate --image art.png --mode relief --depth 0.6 --out relief.glb
 ```
 
+### Ultra and TiktokSys
+
+Choose **Ultra（写真の質感を保持）** or pass `--ultra` to embed a photo
+texture (up to 2048 pixels per source's long edge) in a nonmetallic PBR
+material. Geometry resolution still controls shape. Side views use the
+right photo for both flanks. Hidden detail, roughness and lighting are
+approximations. Use photos with consistent lighting to reduce visible seams.
+
+**TiktokSys用に書き出す…** automatically enables Ultra. Choose a parent
+folder for a new pack of three 1080×1920 PNG views and a character ledger.
+Keep the pack in place for ledger use because the paths are absolute.
+The CLI takes a new pack name and also saves the GLB.
+
+```sh
+seikei generate --image photo.png --out product.glb --tiktoksys shots
+# TiktokSys main
+tiktoksys produce "商品紹介" --bg-dir shots --text-y 0.36 --publish draft
+# TiktokSys with the character provider
+tiktoksys run "商品紹介" --asset-provider character --characters shots/characters.json --renderer ffmpeg
+```
+
+### Demo
+
 Try the whole pipeline without a GPU (procedural test mesh, clearly
 labelled as mock in its provenance):
 
@@ -89,7 +112,7 @@ seikei generate --image photo.png --backend mock --profile print --out demo.glb
 ## Status and honesty box
 
 - Version 0.1.0. The validation / repair / profile / provenance pipeline is
-  complete and covered by the test suite (`pytest`, 38 tests).
+  complete and covered by the test suite (`pytest`, 40 tests).
 - The subprocess contract for real backends is implemented and its error
   handling is tested, but **no real backend has been run on a GPU by this
   project yet** — the development machine has no GPU. First real-hardware

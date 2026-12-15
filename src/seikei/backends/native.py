@@ -9,6 +9,7 @@ import trimesh
 from PIL import Image, ImageOps
 from scipy import ndimage
 
+from ..photo import photo_mesh
 from .base import Backend, BackendUnavailable
 from .surface import triangulate
 
@@ -19,6 +20,7 @@ class ShapeOptions:
     depth: float = 1.0
     resolution: int = 96
     side: Path | None = None
+    ultra: bool = False
 
     def validate(self) -> None:
         if self.mode not in ("rounded", "relief"):
@@ -165,6 +167,13 @@ def _confidence(field: np.ndarray, points: np.ndarray, axis: int) -> np.ndarray:
 def reconstruct(image: Image.Image, options: ShapeOptions) -> trimesh.Trimesh:
     options.validate()
     side = cutout(options.side) if options.side else None
+    mesh = build_surface(image, side, options)
+    return photo_mesh(mesh, image, side) if options.ultra else mesh
+
+
+def build_surface(image: Image.Image, side: Image.Image | None,
+                  options: ShapeOptions) -> trimesh.Trimesh:
+    """Keep geometry welded until repairs and profile scaling are complete."""
     # Orthographic views share a vertical scale. Fit the longest axis to
     # the budget and reserve an exterior layer around the whole solid.
     aspect = image.width / image.height
@@ -194,6 +203,13 @@ def reconstruct(image: Image.Image, options: ShapeOptions) -> trimesh.Trimesh:
     for axis in range(3):
         np.swapaxes(field, 0, axis)[[0, -1]] = -1
     points, faces = triangulate(field)
+    # Grid (row, column, depth) to glTF (right, up, front).
+    vertices = points[:, [1, 0, 2]] * [1, -1, options.depth]
+    vertices -= (vertices.min(axis=0) + vertices.max(axis=0)) / 2
+    vertices /= options.resolution
+    if options.ultra:
+        return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
     colors = _project_colors(front, mask, points)
     if side:
         side_colors = _project_colors(right, side_mask, points[:, [0, 2]])
@@ -202,10 +218,6 @@ def reconstruct(image: Image.Image, options: ShapeOptions) -> trimesh.Trimesh:
         # Use the front projection as a fallback on unobserved surfaces.
         blend = side_weight / np.maximum(front_weight + side_weight, 0.02)
         colors += (side_colors - colors) * blend[:, None]
-    # Grid (row, column, depth) to glTF (right, up, front).
-    vertices = points[:, [1, 0, 2]] * [1, -1, options.depth]
-    vertices -= (vertices.min(axis=0) + vertices.max(axis=0)) / 2
-    vertices /= options.resolution
     return trimesh.Trimesh(vertices=vertices, faces=faces, vertex_colors=colors, process=False)
 
 

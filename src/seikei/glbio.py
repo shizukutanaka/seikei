@@ -12,6 +12,7 @@ import json
 import struct
 from pathlib import Path
 
+import numpy as np
 import trimesh
 
 _MAGIC = b"glTF"
@@ -41,14 +42,20 @@ def write_preview(model: Path | bytes, destination: Path) -> None:
 
 def load_mesh(data_or_path) -> trimesh.Trimesh:
     if isinstance(data_or_path, bytes):
-        loaded = trimesh.load(io.BytesIO(data_or_path), file_type="glb", force="mesh")
+        loaded = trimesh.load(io.BytesIO(data_or_path), file_type="glb")
     else:
-        loaded = trimesh.load(data_or_path, force="mesh")
+        loaded = trimesh.load(data_or_path)
     if isinstance(loaded, trimesh.Scene):
-        geoms = [g for g in loaded.geometry.values()]
-        if not geoms:
+        nodes = loaded.graph.nodes_geometry
+        if not nodes:
             raise ValueError("file contains no geometry")
-        loaded = trimesh.util.concatenate(geoms) if len(geoms) > 1 else geoms[0]
+        # Flattening a single mesh discards its authored smooth normals
+        # at UV seams. Keep them when there is no scene transform to bake.
+        transform, name = loaded.graph[nodes[0]]
+        if len(nodes) == 1 and np.array_equal(transform, np.eye(4)):
+            loaded = loaded.geometry[name]
+        else:
+            loaded = loaded.to_mesh() if hasattr(loaded, "to_mesh") else loaded.dump(concatenate=True)
     if not isinstance(loaded, trimesh.Trimesh):
         raise ValueError(f"unsupported content: {type(loaded).__name__}")
     return loaded
