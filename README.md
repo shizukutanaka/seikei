@@ -104,6 +104,18 @@ closest facing view. Missing directions can reuse an opposite photo, so
 lettering there may appear mirrored. Silhouettes cannot capture hidden
 recesses. Roughness and lighting are approximations.
 
+For photos taken at different exposures, enable Ultra, add a view, then
+select **Ultraで追加写真の色を揃える**. The CLI flag `--match-colors` enables
+Ultra automatically. Seikei estimates an RGB correction for each photo from
+shared surfaces, using the front as the reference. A side view can connect
+the front to the back. Flat colors and sharp corners may give too little
+overlap. In that case Seikei keeps the original colors. The GLB records the
+applied multipliers in `parameters.color_gains`.
+
+```sh
+seikei generate --image front.png --side side.png --top top.png --match-colors --out tin.glb
+```
+
 **TiktokSys用に書き出す…** automatically enables Ultra. Choose a parent
 folder for a new pack of three 1080×1920 PNG views and a character ledger.
 Keep the pack in place for ledger use because the paths are absolute.
@@ -129,7 +141,7 @@ seikei generate --image photo.png --backend mock --profile print --out demo.glb
 ## Status and honesty box
 
 - Version 0.1.0. The validation / repair / profile / provenance pipeline is
-  complete and covered by the test suite (`pytest`, 47 tests).
+  complete and covered by the test suite (`pytest`, 53 tests).
 - The subprocess contract for real backends is implemented and its error
   handling is tested, but **no real backend has been run on a GPU by this
   project yet** — the development machine has no GPU. First real-hardware

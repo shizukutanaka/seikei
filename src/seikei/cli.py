@@ -36,12 +36,13 @@ def _cmd_models(_args) -> int:
 def _cmd_generate(args) -> int:
     try:
         options = None
-        ultra = args.ultra or args.tiktoksys is not None
+        ultra = args.ultra or args.match_colors or args.tiktoksys is not None
         if args.backend == "seikei" or ultra or any(
             value is not None for value in (args.side, args.back, args.left, args.top, args.bottom,
                                             args.mode, args.depth, args.resolution)
         ):
             options = ShapeOptions(mode=args.mode or "rounded", side=args.side, ultra=ultra,
+                                   match_colors=args.match_colors,
                                    back=args.back, left=args.left, top=args.top, bottom=args.bottom,
                                    depth=args.depth if args.depth is not None else 1.0,
                                    resolution=args.resolution if args.resolution is not None else 96)
@@ -70,6 +71,9 @@ def _cmd_generate(args) -> int:
           f"validation: {'PASSED' if rep.ok else 'FAILED'})")
     for action in result.repairs:
         print(f"  repair: {action}")
+    if args.match_colors:
+        gains = result.record["parameters"]["color_gains"]
+        print("Color matched to front:", ", ".join(gains) or "no reliable overlap")
     print("Provenance embedded in the GLB (asset.extras.seikei) and appended "
           "to the local ledger.")
     if views:
@@ -137,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--top", type=Path, help="top view, front at the bottom of the photo")
     g.add_argument("--bottom", type=Path, help="underside, front at the top of the photo")
     g.add_argument("--ultra", action="store_true", help="embed high-resolution photo textures")
+    g.add_argument("--match-colors", action="store_true",
+                   help="match exposure and white balance across overlapping views (enables Ultra)")
     g.add_argument("--tiktoksys", type=Path, metavar="NEW_DIR",
                    help="enable Ultra and export three vertical PNGs and a character ledger")
     g.add_argument("--mode", choices=("rounded", "relief"), help="cross-sections or height relief")

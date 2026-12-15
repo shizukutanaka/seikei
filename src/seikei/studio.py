@@ -12,6 +12,7 @@ from PIL import Image
 from scipy import ndimage
 
 from . import glbio
+from .photo import linear_to_srgb, srgb_to_linear
 
 WIDTH, HEIGHT = 1080, 1920
 
@@ -61,7 +62,7 @@ def _shade(samples: np.ndarray, texture: Image.Image, roughness: float) -> np.nd
         ndimage.map_coordinates(channel, coords, order=1, mode="nearest", output=np.float32)
         for channel in np.asarray(texture.convert("RGB")).transpose(2, 0, 1)
     ]) / 255
-    linear = np.where(color <= 0.04045, color / 12.92, ((color + 0.055) / 1.055)**2.4)
+    linear = srgb_to_linear(color)
     # Keep some of the lighting already in the photo. Add a diffuse key,
     # broad dielectric highlight and soft edge light in camera space.
     light = np.array([-0.52, 0.62, 0.59], dtype=np.float32)
@@ -75,7 +76,7 @@ def _shade(samples: np.ndarray, texture: Image.Image, roughness: float) -> np.nd
     rim = (1 - np.clip(normals[:, 2], 0, 1))**3
     lit = linear * (0.66 + 0.45 * diffuse[:, None])
     lit += (0.012 * specular * diffuse + 0.04 * rim)[:, None]
-    srgb = np.where(lit <= 0.0031308, 12.92 * lit, 1.055 * lit**(1 / 2.4) - 0.055)
+    srgb = linear_to_srgb(lit)
     return np.clip(srgb * 255 + 0.5, 0, 255).astype(np.uint8)
 
 

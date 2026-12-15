@@ -72,6 +72,10 @@ class SeikeiApp(tk.Tk):
         self.depth = tk.DoubleVar(value=1)
         self.resolution = tk.IntVar(value=96)
         self.ultra = tk.BooleanVar(value=False)
+        self.match_colors = tk.BooleanVar(value=False)
+        self.match_box = ttk.Checkbutton(source, text="Ultraで追加写真の色を揃える",
+                                         variable=self.match_colors, state="disabled")
+        self.match_box.pack(anchor="w", pady=6)
         modes = ttk.Frame(self.shape)
         modes.grid(row=0, column=0, columnspan=3, sticky="w")
         for value, label in [("rounded", "立体"), ("relief", "レリーフ（明るい部分を高く）")]:
@@ -113,7 +117,8 @@ class SeikeiApp(tk.Tk):
         self.progress.pack(side="right", fill="x", expand=True)
         self.log = tk.Text(self, height=6, wrap="word", padx=12, pady=10, state="disabled")
         self.log.pack(fill="both", expand=True, padx=20, pady=(0, 20))
-        for setting in (self.mode, self.depth, self.resolution, self.profile_var, self.ultra):
+        for setting in (self.mode, self.depth, self.resolution, self.profile_var,
+                        self.ultra, self.match_colors):
             setting.trace_add("write", self._invalidate)
         self._say("「3Dを回転表示」で保存前に形を確認できます。奥行きや解像度を変えて試してください。")
 
@@ -148,6 +153,8 @@ class SeikeiApp(tk.Tk):
     def _invalidate(self, *_args) -> None:
         self.revision += 1
         self.draft = None
+        enabled = self.ultra.get() and self.mode.get() == "rounded" and bool(self.view_paths)
+        self.match_box.config(state="normal" if enabled else "disabled")
         self.generate_btn.config(text="生成してGLBを保存…")
 
     def _choose_image(self, view: str = "front") -> None:
@@ -214,8 +221,10 @@ class SeikeiApp(tk.Tk):
         draft = self.draft
         profile_id = self._profile_id()
         views = self.view_paths if self.mode.get() == "rounded" else {}
+        ultra = self.ultra.get()
+        match_colors = ultra and bool(views) and self.match_colors.get()
         options = ShapeOptions(self.mode.get(), self.depth.get(), self.resolution.get(),
-                               ultra=self.ultra.get(), **views)
+                               ultra=ultra, match_colors=match_colors, **views)
         html = Path(self.preview_dir.name) / f"model-{revision}.html"
         self.generate_btn.config(state="disabled")
         self.preview_btn.config(state="disabled")
@@ -252,7 +261,7 @@ class SeikeiApp(tk.Tk):
                 self.draft, views = future.result()
                 self.generate_btn.config(text="このモデルをGLBで保存…")
                 if draft is None:
-                    self._report(self.draft)
+                    self._report(self.draft, match_colors)
                 if studio_dir is not None and views is not None:
                     save_views(views, studio_dir)
                     self._say(f"TiktokSys用の縦長画像3枚とキャラクター台帳を保存しました   {studio_dir}")
@@ -267,9 +276,15 @@ class SeikeiApp(tk.Tk):
 
         self.after(40, finish)
 
-    def _report(self, result: PreparedModel) -> None:
+    def _report(self, result: PreparedModel, match_colors: bool) -> None:
         rep = result.report_after
         self._say(f"検証合格   {rep.vertex_count:,} 頂点   /   {rep.face_count:,} 面")
+        if match_colors:
+            record = glbio.extract_provenance(result.data)
+            gains = record["parameters"]["color_gains"]
+            names = "、".join(VIEW_LABELS[name] for name in gains)
+            self._say(f"正面に色を揃えました   {names}" if names else
+                      "共通する色の情報が足りないため、元の色を使いました。")
         for action in result.repairs:
             self._say(f"  repair: {action}")
 

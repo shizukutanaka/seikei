@@ -18,7 +18,7 @@ from .backends import BackendUnavailable, get_runnable_backend
 from .backends.native import ShapeOptions, build_surface, cutout
 from .meshcheck import ValidationReport, validate_mesh
 from .models import get_backend
-from .photo import photo_mesh
+from .photo import color_gains, photo_mesh
 from .profiles import ExportProfile, apply_profile, get_profile
 from .repair import repair_mesh
 
@@ -119,7 +119,9 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
         mesh = apply_profile(mesh, profile)
         if options and options.ultra:
             # UV splits can resemble small holes to geometric repair tools.
-            mesh = photo_mesh(mesh, views)
+            if options.match_colors:
+                parameters["color_gains"] = color_gains(mesh, views)
+            mesh = photo_mesh(mesh, views, parameters.get("color_gains"))
         report_after = validate_mesh(mesh, require_watertight=profile.require_watertight)
 
         budget_ok = report_after.face_count <= profile.max_faces

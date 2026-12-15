@@ -9,7 +9,7 @@ import trimesh
 from PIL import Image, ImageOps
 from scipy import ndimage
 
-from ..photo import CAMERAS, align_view, photo_mesh
+from ..photo import CAMERAS, align_view, color_gains, photo_mesh, srgb_to_linear
 from .base import Backend, BackendUnavailable
 from .surface import triangulate
 
@@ -25,6 +25,7 @@ class ShapeOptions:
     left: Path | None = None
     top: Path | None = None
     bottom: Path | None = None
+    match_colors: bool = False
 
     def extra_paths(self) -> dict[str, Path]:
         paths = {}
@@ -46,6 +47,8 @@ class ShapeOptions:
             raise ValueError("Use rounded or relief mode.")
         if self.extra_paths() and self.mode != "rounded":
             raise ValueError("Additional views require rounded mode.")
+        if self.match_colors and not self.ultra:
+            raise ValueError("Color matching requires Ultra photo textures.")
         if not 0.1 <= self.depth <= 2.0:
             raise ValueError("Depth must be between 0.1 and 2.")
         if not 48 <= self.resolution <= 144:
@@ -190,7 +193,7 @@ def _project_colors(front: np.ndarray, mask: np.ndarray, points: np.ndarray) -> 
         for channel in colors.transpose(2, 0, 1)
     ])
     # glTF COLOR_0 is linear RGB.
-    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    return srgb_to_linear(rgb)
 
 
 def _confidence(field: np.ndarray, points: np.ndarray, axis: int, sign: int) -> np.ndarray:
@@ -211,7 +214,10 @@ def _confidence(field: np.ndarray, points: np.ndarray, axis: int, sign: int) -> 
 def reconstruct(image: Image.Image, options: ShapeOptions) -> trimesh.Trimesh:
     views = options.views(image)
     mesh = build_surface(views, options)
-    return photo_mesh(mesh, views) if options.ultra else mesh
+    if not options.ultra:
+        return mesh
+    gains = color_gains(mesh, views) if options.match_colors else None
+    return photo_mesh(mesh, views, gains)
 
 
 def _vertex_colors(photos: dict[str, np.ndarray], field: np.ndarray,
