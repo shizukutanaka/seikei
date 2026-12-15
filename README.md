@@ -64,6 +64,11 @@ seikei verify model.glb       # re-check any GLB and show its provenance
 seikei-app                    # desktop GUI
 ```
 
+In the desktop app, use **3Dを回転表示** to preview the current settings
+in your browser, then **このモデルをGLBで保存…** to save the same model.
+Only a save writes a ledger entry. Changing the inputs or settings clears
+the draft. Use **生成してGLBを保存…** for a direct export.
+
 Use a transparent PNG or a plain backdrop. The built-in `seikei` engine
 rounds horizontal spans of the silhouette. For two views, photograph the
 right side with the front facing left and align the vertical axes. Hidden
@@ -84,7 +89,7 @@ seikei generate --image photo.png --backend mock --profile print --out demo.glb
 ## Status and honesty box
 
 - Version 0.1.0. The validation / repair / profile / provenance pipeline is
-  complete and covered by the test suite (`pytest`, 36 tests).
+  complete and covered by the test suite (`pytest`, 38 tests).
 - The subprocess contract for real backends is implemented and its error
   handling is tested, but **no real backend has been run on a GPU by this
   project yet** — the development machine has no GPU. First real-hardware

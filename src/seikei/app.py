@@ -7,9 +7,9 @@ worker thread; the window stays responsive and reports progress as text.
 from __future__ import annotations
 
 import tempfile
-import threading
 import tkinter as tk
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, ImageTk
 
 from . import glbio
 from .backends.native import ShapeOptions
-from .pipeline import PipelineError, run_pipeline
+from .pipeline import PreparedModel, prepare_model
 from .profiles import PROFILES
 
 
@@ -29,7 +29,9 @@ class SeikeiApp(tk.Tk):
         self.minsize(780, 580)
         self.image_path: Path | None = None
         self.side_path: Path | None = None
-        self.output_path: Path | None = None
+        self.draft: PreparedModel | None = None
+        self.revision = 0
+        self.worker = ThreadPoolExecutor(max_workers=1)
         self.preview_dir = tempfile.TemporaryDirectory(prefix="seikei-view-")
 
         workspace = ttk.Frame(self, padding=20)
@@ -89,16 +91,21 @@ class SeikeiApp(tk.Tk):
         self._mode_changed()
         actions = ttk.Frame(self)
         actions.pack(fill="x", padx=20, pady=(0, 12))
-        self.generate_btn = ttk.Button(actions, text="3Dを生成してGLBを保存…", command=self._generate)
-        self.generate_btn.pack(side="left")
-        self.preview_btn = ttk.Button(actions, text="前回の出力を回転表示", command=self._preview,
-                                      state="disabled")
-        self.preview_btn.pack(side="left", padx=12)
+        self.preview_btn = ttk.Button(actions, text="3Dを回転表示", command=self._generate)
+        self.preview_btn.pack(side="left")
+        self.generate_btn = ttk.Button(actions, text="生成してGLBを保存…", command=self._save)
+        self.generate_btn.pack(side="left", padx=12)
         self.progress = ttk.Progressbar(actions, mode="indeterminate")
         self.progress.pack(side="right", fill="x", expand=True)
         self.log = tk.Text(self, height=6, wrap="word", padx=12, pady=10, state="disabled")
         self.log.pack(fill="both", expand=True, padx=20, pady=(0, 20))
-        self._say("Seikei はこの端末の CPU で動作します。画像のアップロードやモデルのダウンロードは不要です。")
+        for setting in (self.mode, self.depth, self.resolution, self.profile_var):
+            setting.trace_add("write", self._invalidate)
+        self._say("「3Dを回転表示」で保存前に形を確認できます。奥行きや解像度を変えて試してください。")
+
+    def destroy(self) -> None:
+        self.worker.shutdown(wait=False, cancel_futures=True)
+        super().destroy()
 
     # -- helpers ---------------------------------------------------------
     def _say(self, text: str) -> None:
@@ -123,6 +130,12 @@ class SeikeiApp(tk.Tk):
     def _clear_side(self) -> None:
         self.side_path = None
         self.side_label.config(text="任意")
+        self._invalidate()
+
+    def _invalidate(self, *_args) -> None:
+        self.revision += 1
+        self.draft = None
+        self.generate_btn.config(text="生成してGLBを保存…")
 
     def _choose_image(self, side: bool = False) -> None:
         path = filedialog.askopenfilename(
@@ -133,6 +146,7 @@ class SeikeiApp(tk.Tk):
         if side:
             self.side_path = Path(path)
             self.side_label.config(text=self.side_path.name)
+            self._invalidate()
             return
         try:
             with Image.open(path) as image:
@@ -147,17 +161,7 @@ class SeikeiApp(tk.Tk):
         self.image_label.config(text=self.image_path.name)
         self._clear_side()
 
-    def _preview(self) -> None:
-        if self.output_path:
-            try:
-                html = Path(self.preview_dir.name) / "model.html"
-                glbio.write_preview(self.output_path, html)
-                if not webbrowser.open(html.as_uri()):
-                    self._say(f"ブラウザで開いてください  {html}")
-            except (ValueError, OSError) as exc:
-                self._failed(str(exc))
-
-    def _generate(self) -> None:
+    def _save(self) -> None:
         if not self.image_path:
             messagebox.showwarning("Seikei", "正面画像を選んでください。")
             return
@@ -165,45 +169,66 @@ class SeikeiApp(tk.Tk):
             title="GLB の保存先", defaultextension=".glb",
             filetypes=[("glTF binary", "*.glb")],
             initialfile=self.image_path.stem + ".glb")
-        if not out:
-            return
-        profile_id = self._profile_id()
+        if out:
+            self._generate(Path(out))
+
+    def _generate(self, destination: Path | None = None) -> None:
         image = self.image_path
+        if not image:
+            messagebox.showwarning("Seikei", "正面画像を選んでください。")
+            return
+        revision = self.revision
+        draft = self.draft
+        profile_id = self._profile_id()
         options = ShapeOptions(self.mode.get(), self.depth.get(), self.resolution.get(),
                                self.side_path if self.mode.get() == "rounded" else None)
+        html = Path(self.preview_dir.name) / f"model-{revision}.html"
         self.generate_btn.config(state="disabled")
         self.preview_btn.config(state="disabled")
         self.progress.start()
-        self._say(f"生成中   {image.name}   /   {profile_id}")
+        if draft is None:
+            self._say(f"生成中   {image.name}   /   {profile_id}   /   奥行き {options.depth:g}")
 
-        def work() -> None:
-            try:
-                result = run_pipeline(image_path=image, options=options,
-                                      backend_id="seikei",
-                                      profile_id=profile_id,
-                                      output_path=out)
-            except (PipelineError, OSError, ValueError) as exc:
-                self.after(0, self._failed, str(exc))
+        def work() -> PreparedModel:
+            model = draft or prepare_model(image_path=image, options=options,
+                                           backend_id="seikei", profile_id=profile_id)
+            if destination is None:
+                glbio.write_preview(model.data, html)
+            return model
+
+        future = self.worker.submit(work)
+
+        def finish() -> None:
+            if not future.done():
+                self.after(40, finish)
                 return
-            self.after(0, self._done, result)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _failed(self, message: str) -> None:
-        self.progress.stop()
-        self.generate_btn.config(state="normal")
-        if self.output_path:
+            self.progress.stop()
+            self.generate_btn.config(state="normal")
             self.preview_btn.config(state="normal")
-        self._say(f"中断   {message}")
-        messagebox.showerror("Seikei", message)
+            # Only Tk's main thread can accept a completed draft and
+            # commit it to disk. Never publish a superseded request.
+            if revision != self.revision:
+                self._say("設定が変わりました。現在の設定でもう一度生成してください。")
+                return
+            try:
+                self.draft = future.result()
+                self.generate_btn.config(text="このモデルをGLBで保存…")
+                if draft is None:
+                    self._report(self.draft)
+                if destination is not None:
+                    self.draft.save(destination)
+                    self._say(f"保存しました   {destination}")
+                elif not webbrowser.open(html.as_uri()):
+                    self._say(f"ブラウザで開いてください  {html}")
+            except Exception as exc:
+                self._say(f"中断   {exc}")
+                messagebox.showerror("Seikei", str(exc))
 
-    def _done(self, result) -> None:
-        self.progress.stop()
-        self.output_path = result.output_path
-        self.preview_btn.config(state="normal")
-        self.generate_btn.config(state="normal")
+        self.after(40, finish)
+
+    def _report(self, result: PreparedModel) -> None:
         rep = result.report_after
-        self._say(f"検証合格   {rep.vertex_count:,} 頂点   /   {rep.face_count:,} 面\n{result.output_path}")
+        self._say(f"検証合格   {rep.vertex_count:,} 頂点   /   {rep.face_count:,} 面")
         for action in result.repairs:
             self._say(f"  repair: {action}")
 

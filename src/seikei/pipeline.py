@@ -33,10 +33,52 @@ class PipelineError(RuntimeError):
     """The pipeline stopped before export; the message says why, plainly."""
 
 
+@dataclass(frozen=True)
+class PreparedModel:
+    """A validated GLB snapshot. Only saving it creates a ledger entry."""
+
+    data: bytes
+    sources: tuple[Path, ...]
+    report_before: ValidationReport
+    report_after: ValidationReport
+    repairs: tuple[str, ...]
+
+    def save(self, output_path: str | Path, *, write_ledger: bool = True) -> GenerationResult:
+        path = Path(output_path)
+        if path.resolve() in self.sources:
+            raise PipelineError("Choose a different output path from the input images.")
+        if path.resolve() == provenance.ledger_path().resolve():
+            raise PipelineError("Choose a different output path from the Seikei ledger.")
+        record = glbio.extract_provenance(self.data)
+        if record is None:
+            raise PipelineError("The prepared model is missing its provenance.")
+
+        # Stage on the destination filesystem so a failed write cannot
+        # truncate an existing model. A retry uses the same immutable bytes.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=".seikei-") as td:
+            staged = Path(td) / "model.glb"
+            staged.write_bytes(self.data)
+            staged.replace(path)
+        if write_ledger:
+            try:
+                provenance.append_ledger(record)
+            except OSError as exc:
+                raise PipelineError(f"GLB saved to {path}, but ledger update failed: {exc}") from exc
+        return GenerationResult(path, record, self.report_before, self.report_after, list(self.repairs))
+
+
 def run_pipeline(*, image_path: str | Path, backend_id: str,
                  profile_id: str, output_path: str | Path,
                  seed: int = 0, write_ledger: bool = True,
                  options: ShapeOptions | None = None) -> GenerationResult:
+    model = prepare_model(image_path=image_path, backend_id=backend_id, profile_id=profile_id,
+                          seed=seed, options=options)
+    return model.save(output_path, write_ledger=write_ledger)
+
+
+def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
+                  seed: int = 0, options: ShapeOptions | None = None) -> PreparedModel:
     image_path = Path(image_path)
     if not image_path.is_file():
         raise PipelineError(f"input image not found: {image_path}")
@@ -54,8 +96,7 @@ def run_pipeline(*, image_path: str | Path, backend_id: str,
                 raise PipelineError(f"side image not found: {side}")
             sources.append(side)
             parameters["side"] = {"file_name": side.name, "sha256": provenance.sha256_file(side)}
-    if any(Path(output_path).resolve() == source.resolve() for source in sources):
-        raise PipelineError("Choose a different output path from the input images.")
+    source_paths = tuple(source.resolve() for source in sources)
     backend = get_runnable_backend(backend_id, options)
 
     with tempfile.TemporaryDirectory(prefix="seikei-") as td:
@@ -94,11 +135,4 @@ def run_pipeline(*, image_path: str | Path, backend_id: str,
         glb = glbio.inject_provenance(glb, record)
         # The hash in the record covers the pre-injection GLB (the model
         # payload); injection changes only the JSON metadata chunk.
-        output_path = Path(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(glb)
-        if write_ledger:
-            provenance.append_ledger(record)
-        return GenerationResult(output_path=output_path, record=record,
-                                report_before=report_before,
-                                report_after=report_after, repairs=repairs)
+        return PreparedModel(glb, source_paths, report_before, report_after, tuple(repairs))

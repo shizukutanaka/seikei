@@ -7,6 +7,7 @@ byte-for-byte.
 """
 from __future__ import annotations
 
+import io
 import json
 import struct
 from pathlib import Path
@@ -22,11 +23,13 @@ def mesh_to_glb_bytes(mesh: trimesh.Trimesh, *, include_normals: bool | None = N
     return mesh.export(file_type="glb", include_normals=include_normals)
 
 
-def write_preview(model: Path, destination: Path) -> None:
+def write_preview(model: Path | bytes, destination: Path) -> None:
     """Embed geometry and the viewer together for offline rotation and zoom."""
     from trimesh.viewer import scene_to_html
 
-    if destination.suffix.lower() != ".html" or model.resolve() == destination.resolve():
+    if destination.suffix.lower() != ".html" or (
+        isinstance(model, Path) and model.resolve() == destination.resolve()
+    ):
         raise ValueError("Choose a separate .html file for the preview.")
     mesh = load_mesh(model)
     scene = trimesh.Scene(mesh)
@@ -37,7 +40,10 @@ def write_preview(model: Path, destination: Path) -> None:
 
 
 def load_mesh(data_or_path) -> trimesh.Trimesh:
-    loaded = trimesh.load(data_or_path, force="mesh")
+    if isinstance(data_or_path, bytes):
+        loaded = trimesh.load(io.BytesIO(data_or_path), file_type="glb", force="mesh")
+    else:
+        loaded = trimesh.load(data_or_path, force="mesh")
     if isinstance(loaded, trimesh.Scene):
         geoms = [g for g in loaded.geometry.values()]
         if not geoms:

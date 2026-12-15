@@ -1,3 +1,7 @@
+import base64
+import json
+import re
+
 import numpy as np
 import pytest
 import trimesh
@@ -8,6 +12,7 @@ from seikei.backends import BackendUnavailable, get_runnable_backend
 from seikei.backends.native import ShapeOptions, cutout, reconstruct
 from seikei.backends.surface import triangulate
 from seikei.cli import main
+from seikei.pipeline import PipelineError, prepare_model
 
 
 def test_subpixel_circle_and_triangle_quality():
@@ -95,3 +100,59 @@ def test_invalid_inputs_leave_sources_untouched(tmp_path):
     assert not out.exists() and photo.read_bytes() == original
     with pytest.raises(BackendUnavailable, match="disabled"):
         get_runnable_backend("triposr").generate(photo, tmp_path)
+
+
+def test_preview_until_save_is_private_and_uses_the_same_mesh(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEIKEI_HOME", str(tmp_path))
+    photo = tmp_path / "front.png"
+    image = Image.new("RGBA", (140, 180))
+    ImageDraw.Draw(image).ellipse((12, 4, 128, 176), fill="orange")
+    image.save(photo)
+    draft = prepare_model(image_path=photo, backend_id="seikei", profile_id="blender",
+                          options=ShapeOptions(resolution=48))
+    preview = tmp_path / "draft.html"
+    glbio.write_preview(draft.data, preview)
+    assert not provenance.ledger_path().exists()
+    assert not list(tmp_path.glob("*.glb"))
+
+    # Extract the GLB actually embedded in the standalone viewer.
+    encoded = re.search(r"Z2xURgI[A-Za-z0-9+/=]+", preview.read_text(encoding="utf-8"))
+    assert encoded is not None
+    shown = glbio.load_mesh(base64.b64decode(encoded.group()))
+    # Saving must never re-read an input modified after generation.
+    original_hash = provenance.sha256_file(photo)
+    Image.new("RGB", image.size, "white").save(photo)
+    result = draft.save(tmp_path / "chosen.glb")
+    assert result.output_path.read_bytes() == draft.data
+    saved = glbio.load_mesh(result.output_path)
+    np.testing.assert_array_equal(saved.vertices, shown.vertices)
+    np.testing.assert_array_equal(saved.faces, shown.faces)
+    np.testing.assert_array_equal(saved.visual.vertex_colors, shown.visual.vertex_colors)
+    assert result.record["input"]["sha256"] == original_hash
+    assert json.loads(provenance.ledger_path().read_text(encoding="utf-8")) == result.record
+
+
+def test_failed_draft_save_protects_both_inputs_and_can_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEIKEI_HOME", str(tmp_path))
+    front, side = tmp_path / "front.png", tmp_path / "side.png"
+    for path, width in [(front, 100), (side, 64)]:
+        image = Image.new("RGBA", (width, 100))
+        ImageDraw.Draw(image).rectangle((5, 5, width - 5, 95), fill="teal")
+        image.save(path)
+    draft = prepare_model(image_path=front, backend_id="seikei", profile_id="print",
+                          options=ShapeOptions(resolution=48, side=side))
+    for source in [front, side]:
+        original = source.read_bytes()
+        with pytest.raises(PipelineError, match="input images"):
+            draft.save(source)
+        assert source.read_bytes() == original
+    with pytest.raises(PipelineError, match="ledger"):
+        draft.save(provenance.ledger_path())
+    with pytest.raises(OSError):
+        draft.save(tmp_path)
+    assert not provenance.ledger_path().exists()
+    assert not list(tmp_path.glob(".seikei-*"))
+    out = tmp_path / "retry.glb"
+    draft.save(out)
+    assert out.read_bytes() == draft.data
+    assert len(provenance.ledger_path().read_text(encoding="utf-8").splitlines()) == 1
