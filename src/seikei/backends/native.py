@@ -45,6 +45,10 @@ class ShapeOptions:
             images[name] = align_view(name, cutout(path))
         return images
 
+    def front(self, path: Path) -> Image.Image:
+        """A single product photo can use the bottle axis as a segmentation cue."""
+        return cutout(path, mode=None if self.extra_paths() else self.mode)
+
     def validate(self) -> None:
         if self.mode not in ("rounded", "lathe", "relief"):
             raise ValueError("Use rounded, lathe or relief mode.")
@@ -86,7 +90,80 @@ def _trim_shadow(mask: np.ndarray, rgb: np.ndarray, background: np.ndarray) -> N
     bottom[:] = ndimage.binary_propagation(seed, mask=bottom)
 
 
-def cutout(path: Path) -> Image.Image:
+def _trim_bottle_shadow(mask: np.ndarray, difference: np.ndarray, rows: np.ndarray,
+                        widths: np.ndarray) -> None:
+    """Remove a pale flare below a straight, high-contrast body."""
+    bottom = rows[-1] + 1
+    start = rows[len(rows) * 9 // 10]
+    body = widths[rows[len(rows) * 7 // 10:len(rows) * 9 // 10]]
+    if not body.size or widths[start:bottom].max() <= body.max() * 1.04:
+        return
+    foot = mask[start:bottom]
+    solid = foot & (difference[start:bottom] > 125)
+    left = solid.argmax(axis=1)
+    right = mask.shape[1] - solid[:, ::-1].argmax(axis=1)
+    spans = np.where(solid.any(axis=1), right - left, 0)
+    # A solid pedestal also flares, but its edges have strong contrast.
+    if spans[0] < body.max() * 0.9 or spans.max() > body.max() * 1.02:
+        return
+    x = np.arange(mask.shape[1])
+    foot &= (x >= left[:, None]) & (x < (left + spans)[:, None])
+
+
+def _restore_label(mask: np.ndarray, difference: np.ndarray, threshold: float,
+                   aligned: np.ndarray, width: int) -> None:
+    """Recover textured paper and narrow glare, keeping broad uniform holes."""
+    holes, _ = ndimage.label(ndimage.binary_fill_holes(mask) & ~mask)
+    counts = np.bincount(holes.ravel())
+    matches = np.bincount(holes.ravel(), weights=(difference <= threshold / 4).ravel())
+    thin = np.ones(len(counts), dtype=bool)
+    core = ndimage.distance_transform_cdt(holes != 0) > max(1, width * 0.015)
+    thin[holes[core]] = False
+    surface = thin | (matches < counts * 0.8)
+    surface[0] = False
+    mask |= surface[holes] & aligned[:, None]
+    # JPEG ringing at the cap can split a row into a few tiny runs.
+    kernel = np.ones((1, 1 + max(2, int(width * 0.02))))
+    closed = ndimage.binary_closing(mask, structure=kernel)
+    mask |= closed & aligned[:, None]
+
+
+def _photo_openings(mask: np.ndarray, difference: np.ndarray, threshold: float,
+                    mode: str) -> None:
+    """Use a straight bottle's axis to distinguish paper and glare from a handle."""
+    rows = mask.any(axis=1)
+    if not rows.any():
+        return
+    left = mask.argmax(axis=1)
+    right = mask.shape[1] - mask[:, ::-1].argmax(axis=1)
+    widths = np.where(rows, right - left, 0)
+    width = widths.max()
+    center = (left + right) / 2
+    axis = np.median(center[rows])
+    shift = center - axis
+    if mode == "lathe":
+        _trim_bottle_shadow(mask, difference, np.flatnonzero(rows), widths)
+        _restore_label(mask, difference, threshold, np.abs(shift) <= width * 0.035, width)
+
+    # A shaded opening can be darker than the background. Require a
+    # sustained axis shift and an enclosed patch on the protruding side.
+    displaced = rows & (np.abs(shift) > width * 0.06)
+    if displaced.sum() < max(3, rows.sum() * 0.03):
+        return
+    dark = mask & (difference > max(45, threshold))
+    outline = ndimage.binary_fill_holes(dark)
+    patches, count = ndimage.label(outline & ~dark)
+    outside = (np.arange(mask.shape[1]) - axis) * np.sign(shift[displaced, None]) > width * 0.15
+    candidates = np.bincount(patches[displaced][outside], minlength=count + 1)
+    counts = np.bincount(patches.ravel())
+    openings = (candidates > counts * 0.7) & (counts > width * rows.sum() * 0.003)
+    openings[0] = False
+    if openings.any():
+        # The same shaded background can also touch the outside of the cap.
+        mask &= outline & ~openings[patches]
+
+
+def cutout(path: Path, *, mode: str | None = None) -> Image.Image:
     """Prefer explicit transparency. Otherwise estimate a plain backdrop."""
     with Image.open(path) as source:
         source.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
@@ -118,6 +195,8 @@ def cutout(path: Path) -> Image.Image:
         labels, _ = ndimage.label(mask)
         counts = np.bincount(labels.ravel())
         mask &= counts[labels] >= max(3, mask.size // 5000)
+        if mode in ("lathe", "rounded") and background.min() >= 220 and np.ptp(background) <= 20:
+            _photo_openings(mask, difference, threshold, mode)
     image.putalpha(Image.fromarray(mask.astype(np.uint8) * 255))
     bounds = image.getchannel("A").getbbox()
     if not bounds:
@@ -175,6 +254,23 @@ def _rounded(mask: np.ndarray, coverage: np.ndarray) -> np.ndarray:
     radial = np.hypot((x - center)[:, :, None], z)
     near = ndimage.binary_dilation(mask, structure=np.ones((1, 3)))
     return np.where(near[:, :, None], radius[:, :, None] - radial, -2)
+
+
+def _smooth_rounded(field: np.ndarray) -> np.ndarray:
+    """Reduce smoothing if it severs a handle through the central plane."""
+    def openings(volume: np.ndarray) -> np.ndarray:
+        solid = volume[:, :, volume.shape[2] // 2] > 0
+        return ndimage.binary_fill_holes(solid) & ~solid
+
+    labels, count = ndimage.label(openings(field))
+    smooth = ndimage.gaussian_filter(field, sigma=0.7)
+    if count:
+        # An isolated sample can be glare. Let normal smoothing remove it.
+        area = np.bincount(labels.ravel())
+        surviving = np.bincount(labels[openings(smooth)], minlength=count + 1)
+        if ((area[1:] > 1) & (surviving[1:] == 0)).any():
+            return ndimage.gaussian_filter(field, sigma=0.45)
+    return smooth
 
 
 def _relief(front: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -298,7 +394,10 @@ def build_surface(views: dict[str, Image.Image], options: ShapeOptions) -> trime
     # Limit the influence of distant samples where adjacent spans split
     # or merge. Keep the enclosing layer strictly outside.
     np.clip(field, -2, 2, out=field)
-    ndimage.gaussian_filter(field, sigma=0.7, output=field)
+    if options.mode == "rounded" and not (side or overhead):
+        field = _smooth_rounded(field)
+    else:
+        ndimage.gaussian_filter(field, sigma=0.7, output=field)
     for axis in range(3):
         np.swapaxes(field, 0, axis)[[0, -1]] = -1
     points, faces = triangulate(field)
@@ -324,7 +423,7 @@ class NativeBackend(Backend):
 
     def generate(self, image_path: Path, work_dir: Path, *, seed: int = 0) -> Path:
         try:
-            mesh = reconstruct(cutout(image_path), self.options)
+            mesh = reconstruct(self.options.front(image_path), self.options)
         except (ValueError, OSError, Image.DecompressionBombError) as exc:
             raise BackendUnavailable(str(exc)) from None
         output = work_dir / "seikei-raw.glb"

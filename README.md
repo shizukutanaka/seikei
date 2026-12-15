@@ -150,7 +150,7 @@ seikei generate --image photo.png --backend mock --profile print --out demo.glb
 ## Status and honesty box
 
 - Version 0.1.0. The validation / repair / profile / provenance pipeline is
-  complete and covered by the test suite (`pytest`, 61 tests).
+  complete and covered by the test suite (`pytest`, 71 tests).
 - The subprocess contract for real backends is implemented and its error
   handling is tested, but **no real backend has been run on a GPU by this
   project yet** — the development machine has no GPU. First real-hardware

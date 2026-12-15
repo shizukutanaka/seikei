@@ -108,3 +108,108 @@ def test_lathe_rejects_disconnected_sections_and_extra_views(tmp_path):
         reconstruct(image, ShapeOptions(mode="lathe"))
     with pytest.raises(ValueError, match="rounded"):
         ShapeOptions(mode="lathe", back=tmp_path / "back.png").validate()
+
+
+@pytest.mark.parametrize("ultra", [False, True])
+def test_photo_keeps_white_print_and_cap_reflection(tmp_path, ultra):
+    photo = Image.new("RGB", (200, 360), "white")
+    draw = ImageDraw.Draw(photo)
+    draw.rectangle((40, 20, 159, 339), fill="navy")
+    draw.rectangle((58, 25, 141, 26), fill="white")
+    # Off-white paper and white ink both fall inside the background threshold.
+    draw.rectangle((46, 140, 153, 219), fill="#f5f5f5")
+    draw.rectangle((72, 144, 119, 215), fill="white")
+    draw.rectangle((94, 160, 105, 199), fill="red")
+    source = tmp_path / "label.png"
+    photo.save(source)
+    model = prepare_model(image_path=source, backend_id="seikei", profile_id="blender",
+                          options=ShapeOptions(mode="lathe", resolution=48, ultra=ultra))
+    mesh = glbio.load_mesh(model.data)
+    assert validate_mesh(mesh, require_watertight=True).ok
+    if ultra:
+        atlas = np.asarray(mesh.visual.material.baseColorTexture)
+        front = atlas[8:328, 8:128, :3]  # Exclude the texture's 8-pixel gutter.
+        np.testing.assert_array_equal(front[160, 60], [255, 0, 0])
+        np.testing.assert_array_equal(front[160, 20], [245, 245, 245])
+    else:
+        x, y, z = mesh.vertices.T
+        center = (np.abs(x) < 0.01) & (np.abs(y) < 0.03) & (z > 0)
+        assert center.any() and mesh.visual.vertex_colors[center, 1].max() == 0
+
+
+@pytest.mark.parametrize("ultra", [False, True])
+def test_shaded_handle_is_rejected_and_open_on_retry(tmp_path, ultra):
+    photo = Image.new("RGB", (220, 300), "white")
+    draw = ImageDraw.Draw(photo)
+    draw.rectangle((70, 20, 189, 279), fill="navy")
+    draw.rectangle((20, 60, 69, 159), fill="navy")
+    draw.rectangle((32, 72, 69, 147), fill="#ebebeb")
+    source = tmp_path / "handle.png"
+    photo.save(source)
+    with pytest.raises(LatheInputError, match="20%"):
+        prepare_model(image_path=source, backend_id="seikei", profile_id="blender",
+                      options=ShapeOptions(mode="lathe", ultra=ultra))
+    retry = prepare_model(image_path=source, backend_id="seikei", profile_id="blender",
+                          options=ShapeOptions(mode="rounded", ultra=ultra))
+    mesh = glbio.load_mesh(retry.data)
+    assert validate_mesh(mesh, require_watertight=True).ok
+    assert len(np.unique(mesh.vertices, axis=0)) - len(mesh.faces) // 2 == 0
+
+
+def test_shaded_handle_backdrop_does_not_become_a_cap(tmp_path):
+    photo = Image.new("RGB", (220, 300), "white")
+    draw = ImageDraw.Draw(photo)
+    draw.rectangle((100, 0, 149, 19), fill="#ebebeb")
+    draw.rectangle((70, 20, 189, 279), fill="navy")
+    draw.rectangle((20, 60, 69, 159), fill="navy")
+    draw.rectangle((32, 72, 69, 147), fill="#ebebeb")
+    draw.rectangle((90, 190, 169, 240), fill="#ebebeb")
+    source = tmp_path / "gray.png"
+    photo.save(source)
+    cut = ShapeOptions(mode="rounded").front(source)
+    assert cut.size == (170, 260)
+    assert cut.getpixel((30, 90))[3] == 0
+    assert cut.getpixel((110, 190)) == (235, 235, 235, 255)
+
+
+def test_rounded_retry_preserves_a_two_cell_handle_at_low_resolution():
+    image = Image.new("RGBA", (200, 480))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((60, 0, 199, 479), fill="navy")
+    draw.rectangle((0, 60, 59, 229), fill="navy")
+    draw.rectangle((20, 90, 59, 199), fill=(0, 0, 0, 0))
+    with pytest.raises(LatheInputError):
+        reconstruct(image, ShapeOptions(mode="lathe", resolution=48))
+    for resolution in (48, 72, 96):
+        mesh = reconstruct(image, ShapeOptions(mode="rounded", resolution=resolution))
+        # A severed handle still passes volume checks but loses its tunnel.
+        assert mesh.is_volume and mesh.body_count == 1
+        assert mesh.euler_number == 0
+
+
+@pytest.mark.parametrize("explicit_alpha", [False, True])
+def test_centered_opening_is_not_a_label(tmp_path, explicit_alpha):
+    background = (255, 255, 255, 0 if explicit_alpha else 255)
+    photo = Image.new("RGBA", (120, 180), background)
+    draw = ImageDraw.Draw(photo)
+    draw.rectangle((10, 10, 109, 169), fill="navy")
+    draw.rectangle((30, 50, 89, 110), fill=background)
+    source = tmp_path / "hole.png"
+    photo.save(source)
+    with pytest.raises(LatheInputError, match="25%"):
+        prepare_model(image_path=source, backend_id="seikei", profile_id="blender",
+                      options=ShapeOptions(mode="lathe"))
+
+
+@pytest.mark.parametrize("base, width, height", [("#ded2c4", 100, 300), ("navy", 140, 310)])
+def test_pale_ground_shadow_and_solid_flared_base(tmp_path, base, width, height):
+    photo = Image.new("RGB", (180, 360), "white")
+    draw = ImageDraw.Draw(photo)
+    draw.ellipse((20, 305, 159, 329), fill=base)
+    draw.rectangle((40, 20, 139, 319), fill="navy")
+    source = tmp_path / "base.png"
+    photo.save(source)
+    model = prepare_model(image_path=source, backend_id="seikei", profile_id="blender",
+                          options=ShapeOptions(mode="lathe", ultra=True))
+    mesh = glbio.load_mesh(model.data)
+    np.testing.assert_allclose(mesh.extents, [width / height, 1, width / height])

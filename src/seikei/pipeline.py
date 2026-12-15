@@ -15,7 +15,7 @@ from PIL import Image
 
 from . import glbio, provenance
 from .backends import BackendUnavailable, get_runnable_backend
-from .backends.native import ShapeOptions, build_surface, cutout
+from .backends.native import ShapeOptions, build_surface
 from .errors import PipelineError
 from .meshcheck import ValidationReport, validate_mesh
 from .models import get_backend
@@ -105,7 +105,7 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
     with tempfile.TemporaryDirectory(prefix="seikei-") as td:
         try:
             if options and options.ultra:
-                views = options.views(cutout(image_path))
+                views = options.views(options.front(image_path))
                 mesh = build_surface(views, options)
             else:
                 raw_path = backend.generate(image_path, Path(td), seed=seed)
