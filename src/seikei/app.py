@@ -21,6 +21,8 @@ from .pipeline import PreparedModel, prepare_model
 from .profiles import PROFILES
 from .studio import render_views, save_views
 
+VIEW_LABELS = {"side": "右側面", "back": "背面", "left": "左側面", "top": "上面", "bottom": "底面"}
+
 
 class SeikeiApp(tk.Tk):
     def __init__(self) -> None:
@@ -29,7 +31,8 @@ class SeikeiApp(tk.Tk):
         self.geometry("860x620")
         self.minsize(780, 580)
         self.image_path: Path | None = None
-        self.side_path: Path | None = None
+        self.view_paths: dict[str, Path] = {}
+        self.view_labels: dict[str, ttk.Label] = {}
         self.draft: PreparedModel | None = None
         self.revision = 0
         self.worker = ThreadPoolExecutor(max_workers=1)
@@ -84,11 +87,15 @@ class SeikeiApp(tk.Tk):
                         variable=self.ultra).grid(row=2, column=2, sticky="w")
         self.side_row = ttk.Frame(self.shape)
         self.side_row.grid(row=3, column=0, columnspan=3, sticky="ew")
-        ttk.Button(self.side_row, text="右側面を追加…",
-                   command=lambda: self._choose_image(side=True)).pack(side="left")
-        self.side_label = ttk.Label(self.side_row, text="任意", width=22)
-        self.side_label.pack(side="left", padx=6)
-        ttk.Button(self.side_row, text="外す", command=self._clear_side).pack(side="left")
+        self.side_row.columnconfigure(1, weight=1)
+        for row, (name, label) in enumerate(VIEW_LABELS.items()):
+            ttk.Button(self.side_row, text=f"{label}を追加…",
+                       command=lambda key=name: self._choose_image(key)).grid(row=row, column=0)
+            filename = ttk.Label(self.side_row, text="任意", width=18)
+            filename.grid(row=row, column=1, sticky="ew", padx=6)
+            self.view_labels[name] = filename
+            ttk.Button(self.side_row, text="外す", width=6,
+                       command=lambda key=name: self._clear_view(key)).grid(row=row, column=2)
 
         self.warning = ttk.Label(form, wraplength=420)
         self.warning.grid(row=3, column=0, columnspan=2, sticky="w", pady=6)
@@ -127,16 +134,15 @@ class SeikeiApp(tk.Tk):
     def _mode_changed(self) -> None:
         if self.mode.get() == "rounded":
             self.side_row.grid()
-            self.warning.config(text="正面のみなら断面を丸くします。右側面を加えると形と色に反映します。"
-                                     "上下と高さを揃え、正面が写真の左に来る向きで撮影してください。"
-                                     "見えない面には正面の色を使います。")
+            self.warning.config(text="正面のみなら断面を丸くします。追加写真は上下を揃えてください。"
+                                     "正面が写る方向は、右側面では左、左側面では右、上面では下、底面では上です。")
         else:
             self.side_row.grid_remove()
             self.warning.config(text="正面の明暗を凹凸に変え、背面を平らにします。")
 
-    def _clear_side(self) -> None:
-        self.side_path = None
-        self.side_label.config(text="任意")
+    def _clear_view(self, name: str) -> None:
+        self.view_paths.pop(name, None)
+        self.view_labels[name].config(text="任意")
         self._invalidate()
 
     def _invalidate(self, *_args) -> None:
@@ -144,15 +150,15 @@ class SeikeiApp(tk.Tk):
         self.draft = None
         self.generate_btn.config(text="生成してGLBを保存…")
 
-    def _choose_image(self, side: bool = False) -> None:
+    def _choose_image(self, view: str = "front") -> None:
         path = filedialog.askopenfilename(
-            title="右側面" if side else "正面",
+            title=VIEW_LABELS.get(view, "正面"),
             filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("All", "*.*")])
         if not path:
             return
-        if side:
-            self.side_path = Path(path)
-            self.side_label.config(text=self.side_path.name)
+        if view != "front":
+            self.view_paths[view] = Path(path)
+            self.view_labels[view].config(text=Path(path).name)
             self._invalidate()
             return
         try:
@@ -164,9 +170,12 @@ class SeikeiApp(tk.Tk):
             return
         self.canvas.delete("all")
         self.canvas.create_image(128, 128, image=self.thumbnail)
+        if self.image_path is not None and self.image_path != Path(path):
+            for name in list(self.view_paths):
+                self._clear_view(name)
         self.image_path = Path(path)
         self.image_label.config(text=self.image_path.name)
-        self._clear_side()
+        self._invalidate()
 
     def _save(self) -> None:
         if not self.image_path:
@@ -204,9 +213,9 @@ class SeikeiApp(tk.Tk):
         revision = self.revision
         draft = self.draft
         profile_id = self._profile_id()
+        views = self.view_paths if self.mode.get() == "rounded" else {}
         options = ShapeOptions(self.mode.get(), self.depth.get(), self.resolution.get(),
-                               self.side_path if self.mode.get() == "rounded" else None,
-                               ultra=self.ultra.get())
+                               ultra=self.ultra.get(), **views)
         html = Path(self.preview_dir.name) / f"model-{revision}.html"
         self.generate_btn.config(state="disabled")
         self.preview_btn.config(state="disabled")

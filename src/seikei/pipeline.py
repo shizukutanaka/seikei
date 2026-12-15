@@ -95,22 +95,19 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
                       "resolution": options.resolution}
         if options.ultra:
             parameters["quality"] = "ultra"
-        if options.side is not None:
-            side = Path(options.side)
-            if not side.is_file():
-                raise PipelineError(f"side image not found: {side}")
-            sources.append(side)
-            parameters["side"] = {"file_name": side.name, "sha256": provenance.sha256_file(side)}
+        for name, path in options.extra_paths().items():
+            if not path.is_file():
+                raise PipelineError(f"{name} image not found: {path}")
+            sources.append(path)
+            parameters[name] = {"file_name": path.name, "sha256": provenance.sha256_file(path)}
     source_paths = tuple(source.resolve() for source in sources)
     backend = get_runnable_backend(backend_id, options)
 
     with tempfile.TemporaryDirectory(prefix="seikei-") as td:
         try:
             if options and options.ultra:
-                options.validate()
-                front = cutout(image_path)
-                right = cutout(options.side) if options.side else None
-                mesh = build_surface(front, right, options)
+                views = options.views(cutout(image_path))
+                mesh = build_surface(views, options)
             else:
                 raw_path = backend.generate(image_path, Path(td), seed=seed)
                 mesh = glbio.load_mesh(raw_path)
@@ -122,7 +119,7 @@ def prepare_model(*, image_path: str | Path, backend_id: str, profile_id: str,
         mesh = apply_profile(mesh, profile)
         if options and options.ultra:
             # UV splits can resemble small holes to geometric repair tools.
-            mesh = photo_mesh(mesh, front, right)
+            mesh = photo_mesh(mesh, views)
         report_after = validate_mesh(mesh, require_watertight=profile.require_watertight)
 
         budget_ok = report_after.face_count <= profile.max_faces

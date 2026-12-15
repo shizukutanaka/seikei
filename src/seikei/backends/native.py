@@ -9,7 +9,7 @@ import trimesh
 from PIL import Image, ImageOps
 from scipy import ndimage
 
-from ..photo import photo_mesh
+from ..photo import CAMERAS, align_view, photo_mesh
 from .base import Backend, BackendUnavailable
 from .surface import triangulate
 
@@ -21,12 +21,31 @@ class ShapeOptions:
     resolution: int = 96
     side: Path | None = None
     ultra: bool = False
+    back: Path | None = None
+    left: Path | None = None
+    top: Path | None = None
+    bottom: Path | None = None
+
+    def extra_paths(self) -> dict[str, Path]:
+        paths = {}
+        for name in ("side", "back", "left", "top", "bottom"):
+            path = getattr(self, name)
+            if path is not None:
+                paths[name] = Path(path)
+        return paths
+
+    def views(self, front: Image.Image) -> dict[str, Image.Image]:
+        self.validate()
+        images = {"front": front}
+        for name, path in self.extra_paths().items():
+            images[name] = align_view(name, cutout(path))
+        return images
 
     def validate(self) -> None:
         if self.mode not in ("rounded", "relief"):
             raise ValueError("Use rounded or relief mode.")
-        if self.side is not None and self.mode != "rounded":
-            raise ValueError("A side view requires rounded mode.")
+        if self.extra_paths() and self.mode != "rounded":
+            raise ValueError("Additional views require rounded mode.")
         if not 0.1 <= self.depth <= 2.0:
             raise ValueError("Depth must be between 0.1 and 2.")
         if not 48 <= self.resolution <= 144:
@@ -105,6 +124,30 @@ def _distance(mask: np.ndarray) -> np.ndarray:
             ndimage.distance_transform_edt(~mask)).astype(np.float32)
 
 
+def _silhouette(image: Image.Image, size: tuple[int, int]) -> np.ndarray:
+    """Average subcell distances before intersecting the camera projections."""
+    width, height = size
+    scale = 6
+    alpha = image.getchannel("A").resize((width * scale, height * scale), Image.Resampling.LANCZOS)
+    samples = _distance(np.pad(np.asarray(alpha) >= 128, 2 * scale))
+    cells = samples.reshape(height + 4, scale, width + 4, scale)
+    return cells.mean(axis=(1, 3)) / scale
+
+
+def _visual_hull(views: dict[str, Image.Image], sizes: list[tuple[int, int]]) -> np.ndarray:
+    """Intersect orthographic silhouettes in a shared (row, x, z) grid."""
+    field = _silhouette(views["front"], sizes[2])[:, :, None]
+    for name, view in views.items():
+        if name == "front":
+            continue
+        axis, _ = CAMERAS[name]
+        plane = _silhouette(view, sizes[axis])
+        if axis == 0:
+            plane = plane.T
+        field = np.minimum(field, np.expand_dims(plane, axis))
+    return field
+
+
 def _rounded(mask: np.ndarray, coverage: np.ndarray) -> np.ndarray:
     # Each contiguous span has its own circular cross-section. A handle
     # or space between legs stays open instead of bridging across the row.
@@ -150,52 +193,86 @@ def _project_colors(front: np.ndarray, mask: np.ndarray, points: np.ndarray) -> 
     return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
 
 
-def _confidence(field: np.ndarray, points: np.ndarray, axis: int) -> np.ndarray:
+def _confidence(field: np.ndarray, points: np.ndarray, axis: int, sign: int) -> np.ndarray:
     """Weight a view by facing direction and visibility along its rays."""
     # The negative field gradient points out. Suppress grazing angles and
     # reject surfaces hidden behind a nearer layer (arXiv:2610.36098).
     slope = ndimage.map_coordinates(np.gradient(field, axis=axis), points.T, order=1)
     rays = np.moveaxis(field, axis, -1)
-    inside = rays[:, :, ::-1] > 0
-    nearest = rays.shape[-1] - 1 - np.argmax(inside, axis=2)
-    nearest[~inside.any(axis=2)] = -1
+    inside = (rays[:, :, ::-1] if sign == 1 else rays) > 0
+    nearest = np.argmax(inside, axis=2)
+    nearest[~inside.any(axis=2)] = rays.shape[-1]
     pixels = np.delete(points, axis, axis=1).round().astype(int)
-    gap = nearest[tuple(pixels.T)] - points[:, axis]
-    return np.maximum(-slope, 0)**2 * np.clip(2 - gap, 0, 1)
+    distance = rays.shape[-1] - 1 - points[:, axis] if sign == 1 else points[:, axis]
+    gap = distance - nearest[tuple(pixels.T)]
+    return np.maximum(-sign * slope, 0)**2 * np.clip(2 - gap, 0, 1)
 
 
 def reconstruct(image: Image.Image, options: ShapeOptions) -> trimesh.Trimesh:
-    options.validate()
-    side = cutout(options.side) if options.side else None
-    mesh = build_surface(image, side, options)
-    return photo_mesh(mesh, image, side) if options.ultra else mesh
+    views = options.views(image)
+    mesh = build_surface(views, options)
+    return photo_mesh(mesh, views) if options.ultra else mesh
 
 
-def build_surface(image: Image.Image, side: Image.Image | None,
-                  options: ShapeOptions) -> trimesh.Trimesh:
+def _vertex_colors(photos: dict[str, np.ndarray], field: np.ndarray,
+                   points: np.ndarray) -> np.ndarray:
+    front = photos["front"]
+    colors = _project_colors(front, front[:, :, 3] >= 128, points)
+    if len(photos) == 1:
+        return colors
+    weights = _confidence(field, points, *CAMERAS["front"])
+    mixed = colors * weights[:, None]
+    for name, photo in photos.items():
+        if name == "front":
+            continue
+        axis, sign = CAMERAS[name]
+        axes = ((2, 1), (0, 2), (0, 1))[axis]
+        rgb = _project_colors(photo, photo[:, :, 3] >= 128, points[:, axes])
+        weight = _confidence(field, points, axis, sign)
+        weights += weight
+        mixed += rgb * weight[:, None]
+    # Smoothly revert to the front where no camera saw the surface.
+    fallback = np.maximum(0.02 - weights, 0)
+    return (mixed + colors * fallback[:, None]) / np.maximum(weights[:, None], 0.02)
+
+
+def build_surface(views: dict[str, Image.Image], options: ShapeOptions) -> trimesh.Trimesh:
     """Keep geometry welded until repairs and profile scaling are complete."""
     # Orthographic views share a vertical scale. Fit the longest axis to
     # the budget and reserve an exterior layer around the whole solid.
+    image = views["front"]
     aspect = image.width / image.height
-    side_aspect = side.width / side.height if side else aspect
-    height = options.resolution / max(1.0, aspect, side_aspect)
-    width, depth = round(aspect * height), round(side_aspect * height)
-    height = round(height)
+    side = views.get("side") or views.get("left")
+    overhead = views.get("top") or views.get("bottom")
+    side_aspect = aspect
+    if side:
+        side_aspect = side.width / side.height
+    elif overhead:
+        side_aspect = aspect * overhead.height / overhead.width
+    scale = options.resolution / max(1.0, aspect, side_aspect)
+    width, height, depth = round(aspect * scale), round(scale), round(side_aspect * scale)
     if min(width, depth, height) < 3:
         raise ValueError("Subject too narrow for this resolution.")
-    resized = image.resize((width, height), Image.Resampling.LANCZOS)
-    front = np.pad(np.asarray(resized), ((2, 2), (2, 2), (0, 0)))
-    mask = front[:, :, 3] >= 128
-    if side:
-        profile = side.resize((depth, height), Image.Resampling.LANCZOS)
-        # Right view: its left edge faces the front (+Z).
-        right = np.pad(np.asarray(profile)[:, ::-1], ((2, 2), (2, 2), (0, 0)))
-        side_mask = right[:, :, 3] >= 128
-        field = np.minimum(_distance(mask)[:, :, None], _distance(side_mask)[:, None, :])
-    elif options.mode == "relief":
-        field = _relief(front, mask)
+    sizes = [(width, depth), (depth, height), (width, height)]
+    photos = {}
+    if not options.ultra or not (side or overhead):
+        for name, view in views.items():
+            axis, _ = CAMERAS[name]
+            resized = view.resize(sizes[axis], Image.Resampling.LANCZOS)
+            photos[name] = np.pad(np.asarray(resized), ((2, 2), (2, 2), (0, 0)))
+    if side or overhead:
+        field = _visual_hull(views, sizes)
     else:
-        field = _rounded(mask, front[:, :, 3].astype(np.float32) / 255)
+        front = photos["front"]
+        if "back" in photos:
+            front[:, :, 3] = np.minimum(front[:, :, 3], photos["back"][:, :, 3])
+        mask = front[:, :, 3] >= 128
+        if options.mode == "relief":
+            field = _relief(front, mask)
+        else:
+            field = _rounded(mask, front[:, :, 3].astype(np.float32) / 255)
+    if not (field > 0).any():
+        raise ValueError("No overlapping solid. Check the silhouettes and resolution.")
     # Limit the influence of distant samples where adjacent spans split
     # or merge. Keep the enclosing layer strictly outside.
     np.clip(field, -2, 2, out=field)
@@ -205,19 +282,15 @@ def build_surface(image: Image.Image, side: Image.Image | None,
     points, faces = triangulate(field)
     # Grid (row, column, depth) to glTF (right, up, front).
     vertices = points[:, [1, 0, 2]] * [1, -1, options.depth]
+    if side or overhead:
+        # Undo independent rounding of the three grid dimensions.
+        vertices *= scale * np.array([aspect, 1, side_aspect]) / [width, height, depth]
     vertices -= (vertices.min(axis=0) + vertices.max(axis=0)) / 2
     vertices /= options.resolution
     if options.ultra:
         return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
 
-    colors = _project_colors(front, mask, points)
-    if side:
-        side_colors = _project_colors(right, side_mask, points[:, [0, 2]])
-        front_weight = _confidence(field, points, 2)
-        side_weight = _confidence(field, points, 1)
-        # Use the front projection as a fallback on unobserved surfaces.
-        blend = side_weight / np.maximum(front_weight + side_weight, 0.02)
-        colors += (side_colors - colors) * blend[:, None]
+    colors = _vertex_colors(photos, field, points)
     return trimesh.Trimesh(vertices=vertices, faces=faces, vertex_colors=colors, process=False)
 
 

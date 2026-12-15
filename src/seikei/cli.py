@@ -38,13 +38,16 @@ def _cmd_generate(args) -> int:
         options = None
         ultra = args.ultra or args.tiktoksys is not None
         if args.backend == "seikei" or ultra or any(
-            value is not None for value in (args.side, args.mode, args.depth, args.resolution)
+            value is not None for value in (args.side, args.back, args.left, args.top, args.bottom,
+                                            args.mode, args.depth, args.resolution)
         ):
             options = ShapeOptions(mode=args.mode or "rounded", side=args.side, ultra=ultra,
+                                   back=args.back, left=args.left, top=args.top, bottom=args.bottom,
                                    depth=args.depth if args.depth is not None else 1.0,
                                    resolution=args.resolution if args.resolution is not None else 96)
         if args.preview and (args.preview.suffix.lower() != ".html" or args.preview.resolve() in {
-            path.resolve() for path in (args.image, args.side, args.out) if path
+            path.resolve() for path in (args.image, args.side, args.back, args.left,
+                                        args.top, args.bottom, args.out) if path
         }):
             raise ValueError("Use a separate HTML path for the preview.")
         if args.tiktoksys:
@@ -129,6 +132,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--out", required=True, type=Path)
     g.add_argument("--preview", type=Path, help="also save a standalone interactive HTML view")
     g.add_argument("--side", type=Path, help="right view, aligned vertically with the front")
+    g.add_argument("--back", type=Path, help="upright rear view")
+    g.add_argument("--left", type=Path, help="left view, front facing right")
+    g.add_argument("--top", type=Path, help="top view, front at the bottom of the photo")
+    g.add_argument("--bottom", type=Path, help="underside, front at the top of the photo")
     g.add_argument("--ultra", action="store_true", help="embed high-resolution photo textures")
     g.add_argument("--tiktoksys", type=Path, metavar="NEW_DIR",
                    help="enable Ultra and export three vertical PNGs and a character ledger")

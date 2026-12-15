@@ -70,12 +70,28 @@ Only a save writes a ledger entry. Changing the inputs or settings clears
 the draft. Use **生成してGLBを保存…** for a direct export.
 
 Use a transparent PNG or a plain backdrop. The built-in `seikei` engine
-rounds horizontal spans of the silhouette. For two views, photograph the
-right side with the front facing left and align the vertical axes. Hidden
-surfaces reuse front colors. Relief maps brightness to height on a flat back.
+rounds horizontal spans of the silhouette when only the front or front and
+back are available. A side, top or bottom view supplies depth. Seikei
+intersects the aligned silhouettes, so a circular lid can give a tin its
+round cross-section even when the front and side look rectangular.
+Relief uses the front image alone and maps brightness to height on a flat back.
+
+In **立体** mode, start with the front and add any of these views. Photograph
+each face straight on, with consistent lighting and minimal perspective.
+Keep the vertical views upright. Seikei crops each view around the subject.
+
+| View | CLI | Orientation |
+|---|---|---|
+| Right | `--side` | Front toward the left edge |
+| Back | `--back` | Upright, viewed from behind |
+| Left | `--left` | Front toward the right edge |
+| Top | `--top` | Front toward the bottom edge |
+| Underside | `--bottom` | Front toward the top edge |
 
 ```bash
 seikei generate --image front.png --side right.png --out solid.glb
+seikei generate --image front.png --side right.png --back back.png --left left.png \
+  --top top.png --bottom bottom.png --ultra --out tin.glb --preview tin.html
 seikei generate --image art.png --mode relief --depth 0.6 --out relief.glb
 ```
 
@@ -83,9 +99,10 @@ seikei generate --image art.png --mode relief --depth 0.6 --out relief.glb
 
 Choose **Ultra（写真の質感を保持）** or pass `--ultra` to embed a photo
 texture (up to 2048 pixels per source's long edge) in a nonmetallic PBR
-material. Geometry resolution still controls shape. Side views use the
-right photo for both flanks. Hidden detail, roughness and lighting are
-approximations. Use photos with consistent lighting to reduce visible seams.
+material. Geometry resolution still controls shape. Each triangle uses the
+closest facing view. Missing directions can reuse an opposite photo, so
+lettering there may appear mirrored. Silhouettes cannot capture hidden
+recesses. Roughness and lighting are approximations.
 
 **TiktokSys用に書き出す…** automatically enables Ultra. Choose a parent
 folder for a new pack of three 1080×1920 PNG views and a character ledger.
@@ -112,7 +129,7 @@ seikei generate --image photo.png --backend mock --profile print --out demo.glb
 ## Status and honesty box
 
 - Version 0.1.0. The validation / repair / profile / provenance pipeline is
-  complete and covered by the test suite (`pytest`, 40 tests).
+  complete and covered by the test suite (`pytest`, 47 tests).
 - The subprocess contract for real backends is implemented and its error
   handling is tested, but **no real backend has been run on a GPU by this
   project yet** — the development machine has no GPU. First real-hardware
